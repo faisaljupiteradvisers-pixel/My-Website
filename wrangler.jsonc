@@ -1,0 +1,10 @@
+{
+  // Cloudflare Workers: serve the FollowFK web app (folder "web") as a static site.
+  // (Cloudflare Pages ignores this file and uses the "web" output directory instead.)
+  "name": "followfk",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./web",
+    "not_found_handling": "single-page-application"
+  }
+}
