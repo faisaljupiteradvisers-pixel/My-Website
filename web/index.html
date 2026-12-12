@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>FollowFK CRM</title>
+  <meta name="description" content="FollowFK CRM — call notes, follow-ups and WhatsApp reminders in one place." />
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="css/app.css" />
+  <script src="vendor/supabase.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="boot" class="boot">
+    <div class="logo-slot lg"></div>
+    <div class="tiny">Loading…</div>
+  </div>
+
+  <!-- Auth screens -->
+  <section id="authView" class="auth" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="logo-slot lg"></div>
+        <div>
+          <h1>FollowFK CRM</h1>
+          <p class="muted">Call notes, follow-ups and reminders for consultants.</p>
+        </div>
+      </div>
+      <div class="seg" role="tablist">
+        <button type="button" class="seg-btn active" data-action="auth-tab" data-tab="login">Log in</button>
+        <button type="button" class="seg-btn" data-action="auth-tab" data-tab="signup">Create account</button>
+      </div>
+
+      <form id="loginForm" class="form">
+        <label>Email<input type="email" name="email" autocomplete="email" required /></label>
+        <label>Password<input type="password" name="password" autocomplete="current-password" required minlength="8" /></label>
+        <button class="btn primary block" type="submit">Log in</button>
+        <button class="link" type="button" data-action="forgot">Forgot password?</button>
+      </form>
+
+      <form id="signupForm" class="form" hidden>
+        <label>Your name<input name="full_name" autocomplete="name" required /></label>
+        <label>Business name<input name="business_name" placeholder="e.g. ABC Consultants" /></label>
+        <label>Email<input type="email" name="email" autocomplete="email" required /></label>
+        <label>Password<input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="At least 8 characters" /></label>
+        <button class="btn primary block" type="submit">Create account</button>
+        <p class="tiny muted">New accounts start with a 7-day free trial.</p>
+      </form>
+
+      <form id="resetForm" class="form" hidden>
+        <p>Set a new password for your account.</p>
+        <label>New password<input type="password" name="password" autocomplete="new-password" required minlength="8" /></label>
+        <button class="btn primary block" type="submit">Save new password</button>
+      </form>
+
+      <div id="authMsg" class="auth-msg" hidden></div>
+    </div>
+    <p class="powered">Powered by <strong>FollowFK</strong></p>
+  </section>
+
+  <!-- Account blocked / expired -->
+  <section id="lockedView" class="auth" hidden>
+    <div class="auth-card center">
+      <div class="logo-slot lg"></div>
+      <h2 id="lockedTitle">Account paused</h2>
+      <p id="lockedText" class="muted"></p>
+      <button class="btn block" type="button" data-action="logout">Log out</button>
+    </div>
+  </section>
+
+  <!-- Main app -->
+  <div id="appView" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo-slot"></div>
+        <div>
+          <strong>FollowFK CRM</strong>
+          <small class="muted" id="brandSub"></small>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <a href="#/dashboard" data-route="dashboard" data-ico="dashboard">Dashboard</a>
+        <a href="#/followups" data-route="followups" data-ico="clock">Follow-ups<span class="pill" id="navDue" hidden></span></a>
+        <a href="#/clients" data-route="clients" data-ico="users">Clients</a>
+        <a href="#/calls" data-route="calls" data-ico="phone">Calls</a>
+        <span class="nav-label">Account</span>
+        <a href="#/apps" data-route="apps" data-ico="apps">Apps &amp; recorders</a>
+        <a href="#/settings" data-route="settings" data-ico="settings">Settings</a>
+        <a href="#/admin" data-route="admin" id="navAdmin" hidden data-ico="shield">Admin</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="trialNote" class="trial" hidden></div>
+        <button class="btn ghost block" type="button" data-action="logout" data-ico="logout">Log out</button>
+        <p class="powered">Powered by <strong>FollowFK</strong></p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <h1 id="pageTitle">Dashboard</h1>
+        <div class="topbar-actions">
+          <button class="btn rec-btn" type="button" id="recBtn" data-action="rec-open" data-ico="mic" title="Record a call"><span class="lbl">Record</span></button>
+          <button class="btn icon ghost" type="button" data-action="refresh" title="Refresh" aria-label="Refresh" data-ico="refresh"></button>
+          <button class="btn icon ghost" type="button" data-action="theme" title="Light / dark" aria-label="Light or dark theme" data-ico="moon"></button>
+          <button class="btn primary" type="button" data-action="new-client" data-ico="plus" aria-label="New client"><span class="lbl">New client</span></button>
+        </div>
+      </header>
+      <div id="page" class="page"></div>
+    </main>
+
+    <nav class="bottom-nav" id="bottomNav">
+      <a href="#/dashboard" data-route="dashboard" data-ico="dashboard" data-size="20">Home</a>
+      <a href="#/followups" data-route="followups" data-ico="clock" data-size="20">Follow-ups</a>
+      <a href="#/clients" data-route="clients" data-ico="users" data-size="20">Clients</a>
+      <a href="#/calls" data-route="calls" data-ico="phone" data-size="20">Calls</a>
+      <a href="#/settings" data-route="settings" data-ico="settings" data-size="20">Settings</a>
+    </nav>
+  </div>
+
+  <!-- Client drawer -->
+  <div id="drawerBackdrop" class="backdrop" hidden data-action="close-drawer"></div>
+  <aside id="drawer" class="drawer" hidden aria-modal="true" role="dialog"></aside>
+
+  <!-- Full-screen call view (CRM notes | AI assessment | conversation) -->
+  <div id="callView" class="callview" hidden role="dialog" aria-modal="true"></div>
+
+  <!-- Call recorder panel -->
+  <div id="recPanel" class="rec-panel" hidden></div>
+
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>
