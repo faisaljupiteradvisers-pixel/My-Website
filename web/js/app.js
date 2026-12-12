@@ -1540,6 +1540,17 @@ function renderRec() {
   }
 }
 
+// Close the "Record or upload a call" window by tapping outside it or pressing Esc.
+// Only before recording starts: a running recording or notes being made are never closed by accident.
+document.addEventListener("pointerdown", (e) => {
+  if (rec.stage !== "setup") return;
+  if (e.target.closest("#recPanel, #recBtn, [data-action='rec-open'], .toast")) return;
+  rec.stage = "idle"; rec.client = null; renderRec();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && rec.stage === "setup") { rec.stage = "idle"; rec.client = null; renderRec(); }
+});
+
 function recTick() {
   if (rec.stage !== "recording" || !rec.ctl) return;
   const s = Math.floor((Date.now() - rec.ctl.startedAt) / 1000);
