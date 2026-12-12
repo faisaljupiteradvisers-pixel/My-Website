@@ -1220,7 +1220,20 @@ const ACTIONS = {
       const a = await recorder.readAudioFile(f);
       return processAudio({ blob: a.blob, seconds: a.seconds, mime: a.mime, mode: "file", when: a.when, ext: (f.name.split(".").pop() || "").toLowerCase() });
     }
-    const ctl = await recorder.startRecording(rec.mode);
+    let ctl;
+    try {
+      ctl = await recorder.startRecording(rec.mode);
+    } catch (e) {
+      const n = e && e.name;
+      if (n === "NotAllowedError" || n === "SecurityError")
+        throw new Error("Microphone permission is off. Allow the microphone for FollowFK (phone Settings → Apps → FollowFK → Permissions), then try again.");
+      if (n === "NotReadableError" || n === "AbortError" || /could not start/i.test(String(e && e.message)))
+        throw new Error(/FollowFKApp\/2\.(0|1\.[01])\b/.test(navigator.userAgent)
+          ? "This app version can't use the microphone here. Update the FollowFK app (Apps & recorders page), then try again."
+          : "The microphone is busy: another app (or a phone call) is using it. Close it and try again. During a normal SIM call the phone's own call recorder records the call instead.");
+      if (n === "NotFoundError") throw new Error("No microphone found on this device.");
+      throw e;
+    }
     rec.ctl = ctl;
     ctl.onEnded = () => { if (rec.ctl === ctl) finishRecording(); };
     rec.stage = "recording";
