@@ -196,6 +196,25 @@ object Cloud {
         }
     }
 
+    data class DueFollowUp(val id: Long, val name: String, val phone: String, val at: String, val message: String, val notes: String, val office: Boolean)
+
+    /** Follow-ups due now (1 min early … 15 min late), same window as the cloud push reminders. */
+    fun dueFollowUps(ctx: Context): List<DueFollowUp> {
+        val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        val now = System.currentTimeMillis()
+        val from = URLEncoder.encode(iso.format(java.util.Date(now - 15 * 60_000L)), "UTF-8")
+        val to = URLEncoder.encode(iso.format(java.util.Date(now + 60_000L)), "UTF-8")
+        val r = authed(ctx, "GET", "/rest/v1/clients?select=id,client_name,phone,followup_at,whatsapp_msg,discussion_notes,is_office_visit" +
+            "&status=eq.Pending&followup_at=gte.$from&followup_at=lte.$to&order=followup_at.asc&limit=20")
+        if (r.code !in 200..299) return emptyList()
+        val a = JSONArray(r.body)
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            DueFollowUp(o.optLong("id"), o.optString("client_name"), o.optString("phone"), o.optString("followup_at"),
+                o.optString("whatsapp_msg"), o.optString("discussion_notes"), o.optBoolean("is_office_visit"))
+        }
+    }
+
     fun heartbeat(ctx: Context, device: JSONObject) {
         val body = JSONArray().put(device).toString().toByteArray()
         authed(ctx, "POST", "/rest/v1/devices?on_conflict=user_id,device_id", body,

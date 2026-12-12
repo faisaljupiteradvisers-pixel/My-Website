@@ -92,16 +92,21 @@ async function processJob(job: Job) {
     return;
   }
 
-  if (!result.meaningful && (job.duration_sec || 0) < 45 && !result.crm_notes) {
-    // unanswered / silent call: no junk client, no storage use
-    await db.storage.from("recordings").remove([job.audio_path]);
-    await setJob(job.id, { status: "skipped", last_error: "No real conversation in this recording", audio_deleted: true });
+  if (!result.meaningful) {
+    // unanswered / silent / no real conversation: never create a junk client.
+    // Short ones are deleted at once; longer ones keep their audio until the normal clean-up (in case of a retry).
+    const short = (job.duration_sec || 0) < 45;
+    if (short) await db.storage.from("recordings").remove([job.audio_path]);
+    await setJob(job.id, { status: "skipped", last_error: "No real conversation in this recording", audio_deleted: short });
     return;
   }
 
   type C = { id: number; phone: string; client_name: string; discussion_notes: string; visa_country: string; lead_quality: string };
   const clients = await loadAll<C>("clients", "id,phone,client_name,discussion_notes,visa_country,lead_quality", job.owner_id);
-  const typed = { name: job.name_hint || "", phone: normalizePhone(job.phone_hint) ? job.phone_hint : "" };
+  // A hint taken from a file name ("manual", "call_1765…", "Recording 12") is not a person's name.
+  const GENERIC = /^(manual|call|calls|own|recording|record|rec|audio|voice|voice note|new recording|mic|unknown)?[\s_\-.\d]*$/i;
+  const nameHint = (job.name_hint || "").trim();
+  const typed = { name: GENERIC.test(nameHint) ? "" : nameHint, phone: normalizePhone(job.phone_hint) ? job.phone_hint : "" };
   const plan = planSave({ r: result, typed, clients, pinned: null, tz, slots });
 
   let client;

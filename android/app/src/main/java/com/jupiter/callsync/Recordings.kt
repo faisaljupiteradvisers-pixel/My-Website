@@ -141,7 +141,7 @@ object Recordings {
         val clean = name.substringBeforeLast('.')
         val phone = Regex("(\\+?\\d[\\d\\s-]{8,16}\\d)").find(clean)?.value?.replace(Regex("[^\\d+]"), "") ?: ""
         val words = clean
-            .replace(Regex("(?i)call[ _-]*recording|record(ing)?|call|voice|audio"), " ")
+            .replace(Regex("(?i)call[ _-]*recording|record(ing)?|call|voice|audio|manual|note|\\bown\\b|\\bnew\\b|\\bmic\\b"), " ")
             .replace(Regex("\\+?\\d[\\d\\s-]{3,}"), " ")
             .replace(Regex("[_\\-@()\\[\\].]+"), " ")
             .trim().replace(Regex("\\s+"), " ")

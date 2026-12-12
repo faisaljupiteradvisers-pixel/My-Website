@@ -202,6 +202,7 @@ class MainActivity : AppCompatActivity() {
         })
         act.addView(gap(10))
         act.addView(switch("Calls khud upload karein", Store.autoSync(this)) { Store.setAutoSync(this, it) })
+        act.addView(switch("Follow-up reminders is phone par (WhatsApp / Call button ke sath)", Store.remindersOn(this)) { Store.setRemindersOn(this, it) })
         act.addView(switch(if (Build.VERSION.SDK_INT <= 28) "Call khud record karein (mic)" else "Phone recorder na ho to mic se record karein (sirf aapki awaaz / speaker)", Store.micFallback(this)) { Store.setMicFallback(this, it) })
         root.addView(act)
         root.addView(gap(14))

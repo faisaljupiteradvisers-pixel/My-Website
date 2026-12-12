@@ -58,6 +58,9 @@ object Store {
     fun micFallback(ctx: Context) = sp(ctx).getBoolean("mic_fallback", android.os.Build.VERSION.SDK_INT <= 28)
     fun setMicFallback(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("mic_fallback", on).apply()
 
+    fun remindersOn(ctx: Context) = sp(ctx).getBoolean("reminders_on", true)
+    fun setRemindersOn(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("reminders_on", on).apply()
+
     fun flag(ctx: Context, key: String) = sp(ctx).getBoolean(key, false)
     fun setFlag(ctx: Context, key: String, on: Boolean = true) = sp(ctx).edit().putBoolean(key, on).apply()
     fun long(ctx: Context, key: String) = sp(ctx).getLong(key, 0L)

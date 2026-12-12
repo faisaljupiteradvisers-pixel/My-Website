@@ -130,6 +130,12 @@ class CrmActivity : AppCompatActivity() {
         else web.loadUrl(intent.getStringExtra(EXTRA_URL) ?: Cloud.WEB_APP)
     }
 
+    // A reminder tapped while the CRM is already open: go to that page.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_URL)?.let { if (::web.isInitialized) web.loadUrl(it) }
+    }
+
     /** First time after the app's login: put a CRM session into the website so it opens logged in. */
     private fun handOverLogin() {
         val session = Store.str(this, Store.WEB_SESSION)

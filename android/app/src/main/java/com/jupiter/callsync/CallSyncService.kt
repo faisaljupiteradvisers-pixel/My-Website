@@ -46,6 +46,7 @@ class CallSyncService : Service() {
 
     companion object {
         const val CH_STATUS = "followfk_status"
+        const val CH_REMIND = "followfk_reminders"
         const val CH_ALERT = "followfk_alerts"
         const val NOTIF_ID = 4401
         const val ACTION_SCAN = "com.jupiter.callsync.SCAN"
@@ -134,6 +135,7 @@ class CallSyncService : Service() {
                 else -> "Tayyar: har call ki recording khud CRM mein jayegi"
             })
             if (heartbeat || sent > 0) beat()
+            remindDue()
         } catch (_: Exception) {
         } finally {
             if (wl.isHeld) try { wl.release() } catch (_: Exception) {}
@@ -298,6 +300,7 @@ class CallSyncService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_STATUS, "FollowFK status", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_ALERT, "FollowFK alerts", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_REMIND, "Follow-up reminders", NotificationManager.IMPORTANCE_HIGH))
     }
 
     private fun goForeground(text: String, mic: Boolean = false) {
@@ -329,6 +332,40 @@ class CallSyncService : Service() {
             .setContentIntent(open)
             .addAction(android.R.drawable.ic_btn_speak_now, if (manualRecording) "Stop & save" else "Record now", toggle)
             .build()
+    }
+
+    /** Follow-up reminders on the phone (the CRM screen inside the app cannot show web notifications). */
+    private fun remindDue() {
+        if (!Store.remindersOn(this)) return
+        val due = try { Cloud.dueFollowUps(this) } catch (_: Exception) { return }
+        for (c in due) {
+            val key = "${c.id}@${c.at}"
+            if (Store.isSeen(this, "rem:$key")) continue
+            Store.markSeen(this, "rem:$key")
+            val name = c.name.ifBlank { c.phone }
+            val title = if (c.office) "Office visit: $name" else "Follow-up: $name"
+            val text = listOf(c.phone, c.notes.take(160)).filter { it.isNotBlank() }.joinToString("\n")
+            val nid = 5000 + (c.id % 4000).toInt()
+            val open = PendingIntent.getActivity(this, nid, Intent(this, CrmActivity::class.java)
+                .putExtra(CrmActivity.EXTRA_URL, Cloud.WEB_APP + "/#/followups").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val b = NotificationCompat.Builder(this, CH_REMIND)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle(title).setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true).setContentIntent(open)
+            val digits = c.phone.filter { it.isDigit() }
+            if (digits.length >= 10) {
+                val wa = android.net.Uri.parse("https://wa.me/$digits" + if (c.message.isNotBlank()) "?text=" + android.net.Uri.encode(c.message) else "")
+                b.addAction(android.R.drawable.ic_menu_send, "WhatsApp", PendingIntent.getActivity(this, nid + 1,
+                    Intent(Intent.ACTION_VIEW, wa).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                b.addAction(android.R.drawable.ic_menu_call, "Call", PendingIntent.getActivity(this, nid + 2,
+                    Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:${c.phone}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            }
+            try { getSystemService(NotificationManager::class.java).notify(nid, b.build()) } catch (_: Exception) {}
+        }
     }
 
     private fun alert(title: String, text: String) {
