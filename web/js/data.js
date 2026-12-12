@@ -138,6 +138,12 @@ export async function getAppConfig() {
   try { return check(await sb.from("app_config").select("*").eq("id", 1).maybeSingle()) || {}; }
   catch (_) { return {}; }
 }
+export async function listMyPayments(uid) {
+  return check(await sb.from("payments").select("created_at, amount, currency, status, period_end").eq("user_id", uid).order("created_at", { ascending: false }).limit(24)) || [];
+}
+export async function adminListPayments() {
+  return check(await sb.rpc("admin_list_payments")) || [];
+}
 export async function adminSetConfig(cfg) {
   return check(await sb.rpc("admin_set_config", { cfg }));
 }

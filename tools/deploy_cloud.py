@@ -2,7 +2,9 @@
 
 Usage:  python deploy_cloud.py            -> secrets, both Edge Functions, migrations 005-007, a test call
         python deploy_cloud.py --functions-only
-        python deploy_cloud.py --site https://followfk.pages.dev   -> login emails link to the live site
+        python deploy_cloud.py --site https://followfk.followfk.workers.dev   -> login emails link to the live site
+Paddle: put the webhook secret in C:\\FollowFK_Data\\secrets\\paddle_webhook_secret.txt, run again.
+Webhook URL for Paddle: https://<project>.supabase.co/functions/v1/paddle-webhook
 
 1. Function secrets: VAPID keys (C:\\FollowFK_Data\\secrets\\vapid.json) and a cron
    secret (C:\\FollowFK_Data\\secrets\\cron_secret.txt, created once).
@@ -25,7 +27,8 @@ from run_sql import PROJECT_REF, TOKEN_FILE, run
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SECRETS_DIR = TOKEN_FILE.parent
 API = f"https://api.supabase.com/v1/projects/{PROJECT_REF}"
-MIGRATIONS = ["005_cloud_reminders.sql", "006_control_devices_jobs.sql", "007_cron_process_calls.sql"]
+MIGRATIONS = ["005_cloud_reminders.sql", "006_control_devices_jobs.sql", "007_cron_process_calls.sql", "008_billing.sql"]
+PADDLE_SECRET_FILE = "paddle_webhook_secret.txt"  # in SECRETS_DIR; from Paddle → Developer tools → Notifications
 
 
 def headers():
@@ -66,12 +69,17 @@ def main():
     vapid = json.loads((SECRETS_DIR / "vapid.json").read_text(encoding="utf-8"))
     cs = cron_secret()
 
-    r = requests.post(f"{API}/secrets", headers=headers(), timeout=60, json=[
+    sec = [
         {"name": "VAPID_PUBLIC_KEY", "value": vapid["public_key"]},
         {"name": "VAPID_PRIVATE_KEY", "value": vapid["private_key"]},
         {"name": "VAPID_SUBJECT", "value": vapid["subject"]},
         {"name": "CRON_SECRET", "value": cs},
-    ])
+    ]
+    pf = SECRETS_DIR / PADDLE_SECRET_FILE
+    if pf.exists() and pf.read_text(encoding="utf-8").strip():
+        sec.append({"name": "PADDLE_WEBHOOK_SECRET", "value": pf.read_text(encoding="utf-8").strip()})
+        print("Paddle webhook secret found")
+    r = requests.post(f"{API}/secrets", headers=headers(), timeout=60, json=sec)
     if r.status_code >= 300:
         sys.exit(f"Setting secrets failed: HTTP {r.status_code} {r.text[:500]}")
     print("secrets set")
@@ -82,6 +90,7 @@ def main():
         "index.ts": (fn / "process-calls" / "index.ts").read_bytes(),
         "ai-core.js": (ROOT / "web" / "js" / "ai-core.js").read_bytes(),
     })
+    deploy_function("paddle-webhook", {"index.ts": (fn / "paddle-webhook" / "index.ts").read_bytes()})
     if "--functions-only" in sys.argv:
         return
 

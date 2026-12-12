@@ -190,7 +190,10 @@ function friendlyAuthError(msg) {
   if (/email not confirmed/i.test(msg)) return "Please confirm your email first (check your inbox / spam).";
   if (/already registered/i.test(msg)) return "This email already has an account. Please log in.";
   if (/rate limit/i.test(msg)) return "Too many attempts. Please wait a few minutes and try again.";
-  if (/signups are closed|database error saving new user/i.test(msg)) return "New signups are closed right now. Please contact FollowFK support.";
+  if (/signups are closed|signups not allowed|database error saving new user/i.test(msg)) return "New signups are closed right now. Please contact FollowFK support.";
+  if (/error sending|sending (confirmation|recovery|magic)|smtp/i.test(msg)) return "We could not send the email right now. Please try again in a few minutes or contact FollowFK support.";
+  if (/password should be|weak password/i.test(msg)) return "Please choose a stronger password (at least 8 characters).";
+  if (/valid email|invalid email|unable to validate email/i.test(msg)) return "Please enter a valid email address.";
   return msg;
 }
 
