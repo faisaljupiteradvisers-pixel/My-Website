@@ -1,0 +1,31 @@
+# Publishes the current FollowFK code to GitHub; Cloudflare then redeploys the website by itself.
+#   powershell -File tools\publish.ps1 "what changed"
+# Only the committed followfk folder is sent, as a clean snapshot (no old history, nothing else from the PC).
+param([string]$Message = "Update")
+$ErrorActionPreference = "Stop"
+$repo = "C:\New folder (2)"
+$pub = "C:\FollowFK_Data\publish"
+$zip = "$env:TEMP\followfk_publish.zip"
+
+Set-Location $repo
+if (git status --porcelain -- followfk) { throw "followfk has uncommitted changes: commit them first." }
+git archive --format=zip -o $zip HEAD:followfk
+if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
+
+# replace everything in the publish copy except its .git folder
+Get-ChildItem $pub -Force | Where-Object { $_.Name -ne ".git" } | Remove-Item -Recurse -Force
+Expand-Archive $zip -DestinationPath $pub -Force
+Remove-Item $zip
+
+Set-Location $pub
+# safety net: never publish personal data or secrets (the patterns live outside the repo, one per line)
+$block = "C:\FollowFK_Data\secrets\publish_blocklist.txt"
+if (-not (Test-Path $block)) { throw "Missing $block" }
+$hits = git grep --no-index -l -I -E -f $block -- .
+if ($hits) { throw "Personal data or a secret found, not publishing: $hits" }
+git add -A
+if (-not (git status --porcelain)) { "Nothing new to publish."; exit 0 }
+git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message
+git push -q origin main
+if ($LASTEXITCODE -ne 0) { throw "git push failed" }
+"Published: $Message  (Cloudflare redeploys https://followfk.followfk.workers.dev in 1-2 minutes)"

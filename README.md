@@ -39,13 +39,17 @@ Functions (safe to run again). Secrets live in `C:\FollowFK_Data\secrets` (never
   `versionCode`, and set the new code in Admin → app versions.
 - Windows: `pc-recorder/build.ps1` (needs `pip install -r requirements.txt pyinstaller`).
 
-## Going live
-1. `python tools/deploy_cloud.py`: cloud functions + migrations.
-2. GitHub: create a **private** repo, push this repository.
-3. Cloudflare Pages: *Create → Pages → Connect to Git* → the repo → build command empty,
-   output directory `followfk/web` → project name `followfk` (gives `https://followfk.pages.dev`).
-4. `python tools/deploy_cloud.py --site https://followfk.pages.dev`: login emails link to the site.
-5. Supabase → Authentication → SMTP: add a free SMTP sender (Brevo / Resend). The built-in sender
+## Live setup (done 12 Dec 2026)
+- Website: **https://followfk.followfk.workers.dev** (Cloudflare Worker "followfk", static assets from `web/`
+  via `wrangler.jsonc`; every push to GitHub redeploys it).
+- GitHub: `faisaljupiteradvisers-pixel/My-Website` holds **only this folder**, as clean snapshots without the
+  old history. Publish copy: `C:\FollowFK_Data\publish` (copy changed files there, commit, `git push`).
+- `python tools/deploy_cloud.py`: cloud functions + migrations (done).
+- `python tools/deploy_cloud.py --site https://followfk.followfk.workers.dev`: login email links (done).
+- The site URL is also built into the Android app (`Cloud.WEB_APP`) and the PC recorder (`WEB_APP`).
+
+Still to do:
+- Supabase → Authentication → SMTP: add a free SMTP sender (Brevo / Resend). The built-in sender
    only allows a few emails per hour, which is not enough for real signups.
 
 ## Free-plan limits to watch
