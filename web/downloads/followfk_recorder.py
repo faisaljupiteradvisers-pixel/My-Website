@@ -1,0 +1,986 @@
+"""FollowFK Recorder for Windows.
+
+Records every call on this PC by itself (WhatsApp Desktop, WhatsApp Web, Phone Link,
+Teams, Zoom ...): it starts when a call app takes the microphone and stops when the
+call ends. Both voices are saved in stereo (LEFT = you / mic, RIGHT = the client /
+computer sound), compressed to OGG, uploaded to the user's FollowFK cloud, and the
+cloud writes the notes with the user's own Gemini key.
+
+Nothing is lost: recordings wait in a local queue until the upload works.
+The admin's on/off switch and the user's plan are respected.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import queue
+import socket
+import sys
+import threading
+import time
+import tkinter as tk
+import traceback
+import uuid
+import winreg
+from datetime import datetime, timezone
+from pathlib import Path
+from tkinter import ttk
+
+import numpy as np
+import pyaudiowpatch as pyaudio
+import requests
+import soundfile as sf
+
+APP_NAME = "FollowFK Recorder"
+VERSION = "1.2.0"
+SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
+ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
+WEB_APP = "https://faisaljupiteradvisers-pixel.github.io/My-Website/"  # works where *.workers.dev is cut over IPv6
+RATE = 16000                    # saved sample rate (plenty for speech, small files)
+MIN_CALL_SEC = 15               # shorter = not a real call
+MAX_CALL_SEC = 3 * 3600
+SINGLE_INSTANCE_PORT = 47815
+
+DATA = Path(os.environ.get("APPDATA", str(Path.home()))) / "FollowFK Recorder"
+QUEUE_DIR = DATA / "queue"
+DATA.mkdir(parents=True, exist_ok=True)
+QUEUE_DIR.mkdir(exist_ok=True)
+STATE_FILE = DATA / "state.json"
+LOG_FILE = DATA / "recorder.log"
+
+CALL_APPS = {
+    "whatsapp": "WhatsApp", "phoneexperiencehost": "Phone Link", "yourphone": "Phone Link",
+    "zoom": "Zoom", "teams": "Teams", "telegram": "Telegram", "skype": "Skype", "signal": "Signal",
+    "viber": "Viber", "discord": "Discord",
+}
+BROWSERS = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "msedgewebview2.exe")
+CALL_WORDS = ("voice call", "video call", "audio call", "whatsapp call", "calling", "ringing")
+IGNORE = ("followfk", "python", "audiodg", "speechruntime", "sihost", "searchhost", "textinputhost", "obs64", "soundrec")
+
+
+# ----------------------------------------------------------------------------- state
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+_state_lock = threading.Lock()
+
+
+def save_state(**kw):
+    with _state_lock:
+        s = load_state()
+        s.update(kw)
+        STATE_FILE.write_text(json.dumps(s, indent=1), encoding="utf-8")
+
+
+def log(msg: str):
+    line = f"{datetime.now():%d %b %H:%M:%S}  {msg}"
+    print(line)
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        if LOG_FILE.stat().st_size > 400_000:
+            LOG_FILE.write_text("\n".join(LOG_FILE.read_text(encoding="utf-8").splitlines()[-800:]) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def device_id() -> str:
+    s = load_state()
+    if not s.get("device_id"):
+        save_state(device_id=str(uuid.uuid4()))
+    return load_state()["device_id"]
+
+
+# ----------------------------------------------------------------------------- cloud
+class Cloud:
+    class Error(Exception):
+        def __init__(self, code: int, msg: str):
+            super().__init__(msg)
+            self.code = code
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _err(r) -> str:
+        try:
+            j = r.json()
+            return j.get("error_description") or j.get("msg") or j.get("message") or j.get("error") or r.text[:200]
+        except Exception:
+            return r.text[:200] or f"HTTP {r.status_code}"
+
+    def _save(self, j: dict):
+        user = j.get("user") or {}
+        save_state(access=j["access_token"], refresh=j["refresh_token"],
+                   expires_at=time.time() + int(j.get("expires_in", 3600)),
+                   user_id=user.get("id") or load_state().get("user_id"), email=user.get("email") or load_state().get("email"))
+
+    def sign_in(self, email: str, password: str):
+        r = requests.post(f"{SUPABASE_URL}/auth/v1/token?grant_type=password", json={"email": email, "password": password},
+                          headers={"apikey": ANON_KEY}, timeout=30)
+        if r.status_code >= 300:
+            e = self._err(r)
+            if "invalid login" in e.lower():
+                e = "Email or password is wrong."
+            elif "not confirmed" in e.lower():
+                e = "Please confirm your email first (check inbox / spam)."
+            raise Cloud.Error(r.status_code, e)
+        self._save(r.json())
+
+    def logged_in(self) -> bool:
+        return bool(load_state().get("refresh"))
+
+    def sign_out(self):
+        save_state(access="", refresh="", expires_at=0)
+
+    def token(self) -> str:
+        with self._lock:
+            s = load_state()
+            if not s.get("refresh"):
+                raise Cloud.Error(401, "Login required")
+            if time.time() < s.get("expires_at", 0) - 120:
+                return s["access"]
+            r = requests.post(f"{SUPABASE_URL}/auth/v1/token?grant_type=refresh_token", json={"refresh_token": s["refresh"]},
+                              headers={"apikey": ANON_KEY}, timeout=30)
+            if 400 <= r.status_code < 500:
+                self.sign_out()
+                raise Cloud.Error(401, "Session expired: please log in again.")
+            if r.status_code >= 300:
+                raise Cloud.Error(r.status_code, self._err(r))
+            self._save(r.json())
+            return load_state()["access"]
+
+    def req(self, method: str, path: str, headers: dict | None = None, timeout: int = 60, **kw):
+        h = {"apikey": ANON_KEY, **(headers or {})}
+        r = None
+        for attempt in range(2):
+            if attempt:
+                save_state(expires_at=0)  # force a token refresh, then try once more
+            h["Authorization"] = f"Bearer {self.token()}"
+            r = requests.request(method, SUPABASE_URL + path, headers=h, timeout=timeout, **kw)
+            if r.status_code != 401:
+                return r
+        return r
+
+    def app_config(self) -> dict:
+        try:
+            r = requests.get(f"{SUPABASE_URL}/rest/v1/app_config?id=eq.1&select=*", headers={"apikey": ANON_KEY}, timeout=20)
+            return (r.json() or [{}])[0] if r.ok else {}
+        except Exception:
+            return {}
+
+    def upload(self, file: Path, path: str, mime: str):
+        r = self.req("POST", f"/storage/v1/object/recordings/{path}", data=file.read_bytes(),
+                     headers={"Content-Type": mime, "x-upsert": "false"}, timeout=600)
+        if r.ok or r.status_code == 409 or "already exists" in r.text.lower() or "duplicate" in r.text.lower():
+            return
+        if r.status_code == 413 or "maximum allowed size" in r.text.lower():
+            raise Cloud.Error(413, "Recording is too large for the cloud (max 50 MB).")
+        raise Cloud.Error(r.status_code, "Upload failed: " + self._err(r))
+
+    def add_job(self, job: dict):
+        r = self.req("POST", "/rest/v1/call_jobs?on_conflict=owner_id,file_key", json=[job],
+                     headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
+        if not r.ok:
+            raise Cloud.Error(r.status_code, "Queue failed: " + self._err(r))
+
+    def heartbeat(self, setup: dict, last_upload: float | None, last_error: str):
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+        self.req("POST", "/rest/v1/devices?on_conflict=user_id,device_id", json=[{
+            "device_id": device_id(), "platform": "pc", "label": os.environ.get("COMPUTERNAME", "Windows PC"),
+            "os_version": f"Windows {sys.getwindowsversion().major}.{sys.getwindowsversion().build}",
+            "app_version": VERSION, "setup": setup, "last_seen_at": iso(time.time()),
+            "last_upload_at": iso(last_upload) if last_upload else None, "last_error": last_error[:300],
+        }], headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+
+cloud = Cloud()
+
+
+# ----------------------------------------------------------------------------- call detection
+class _GUID(ctypes.Structure):
+    _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16), ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+    @classmethod
+    def of(cls, s: str) -> "_GUID":
+        u = uuid.UUID(s)
+        g = cls(); g.d1, g.d2, g.d3 = u.fields[0], u.fields[1], u.fields[2]
+        for i, b in enumerate(u.bytes[8:]):
+            g.d4[i] = b
+        return g
+
+
+_CLSID_ENUM = _GUID.of("BCDE0395-E52F-467C-8E3D-C4579291692E")
+_IID_ENUM = _GUID.of("A95664D2-9614-4F35-A746-DE8DB63617E6")
+_IID_MGR2 = _GUID.of("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
+_IID_CTL2 = _GUID.of("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+_com_ready = threading.local()
+
+
+def _vcall(obj, index: int, *args) -> int:
+    """Calls method #index of a COM object's vtable; every argument is passed as a pointer-sized value.
+    Returns the raw HRESULT (0 = OK)."""
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    conv = []
+    for a in args:
+        if isinstance(a, int):
+            conv.append(ctypes.c_void_p(a))
+        elif isinstance(a, ctypes.c_void_p):
+            conv.append(a)
+        else:  # byref(...) / pointer
+            conv.append(ctypes.cast(a, ctypes.c_void_p))
+    fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *([ctypes.c_void_p] * len(conv)))(vtbl[index])
+    return fn(obj, *conv)
+
+
+def _release(obj):
+    if obj:
+        try:
+            _vcall(obj, 2)
+        except Exception:
+            pass
+
+
+def _exe_of(pid: int) -> str:
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(520); n = ctypes.c_ulong(520)
+        return buf.value.rsplit("\\", 1)[-1].lower() if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def apps_recording_now() -> list[str]:
+    """Exe names of programs that have an ACTIVE microphone session right now (Windows Core Audio).
+    Works on every Windows 10/11 build, unlike the privacy registry."""
+    ole = ctypes.windll.ole32
+    if not getattr(_com_ready, "ok", False):
+        ole.CoInitializeEx(None, 0)
+        _com_ready.ok = True
+    names: list[str] = []
+    me = os.getpid()
+    en = ctypes.c_void_p()
+    if ole.CoCreateInstance(ctypes.byref(_CLSID_ENUM), None, 23, ctypes.byref(_IID_ENUM), ctypes.byref(en)) != 0:
+        return names
+    coll = ctypes.c_void_p()
+    try:
+        # EnumAudioEndpoints(eCapture=1, DEVICE_STATE_ACTIVE=1)
+        if _vcall(en, 3, 1, 1, ctypes.byref(coll)) != 0:
+            return names
+        cnt = ctypes.c_uint()
+        _vcall(coll, 3, ctypes.byref(cnt))
+        for i in range(cnt.value):
+            dev = ctypes.c_void_p(); mgr = ctypes.c_void_p(); senum = ctypes.c_void_p()
+            try:
+                _vcall(coll, 4, i, ctypes.byref(dev))
+                _vcall(dev, 3, ctypes.byref(_IID_MGR2), 23, 0, ctypes.byref(mgr))
+                _vcall(mgr, 5, ctypes.byref(senum))
+                n = ctypes.c_int()
+                _vcall(senum, 3, ctypes.byref(n))
+                for j in range(n.value):
+                    ctl = ctypes.c_void_p(); ctl2 = ctypes.c_void_p()
+                    try:
+                        _vcall(senum, 4, j, ctypes.byref(ctl))
+                        st = ctypes.c_int()
+                        _vcall(ctl, 3, ctypes.byref(st))
+                        if st.value != 1:  # AudioSessionStateActive
+                            continue
+                        if _vcall(ctl, 0, ctypes.byref(_IID_CTL2), ctypes.byref(ctl2)) != 0:
+                            continue
+                        pid = ctypes.c_ulong()
+                        _vcall(ctl2, 14, ctypes.byref(pid))
+                        if pid.value and pid.value != me:
+                            exe = _exe_of(pid.value)
+                            if exe and exe not in names:
+                                names.append(exe)
+                    except Exception:
+                        pass
+                    finally:
+                        _release(ctl2); _release(ctl)
+            except Exception:
+                pass
+            finally:
+                _release(senum); _release(mgr); _release(dev)
+    finally:
+        _release(coll); _release(en)
+    return names
+
+
+def _label_for_exe(exe: str, include_browsers: bool) -> str | None:
+    if any(x in exe for x in IGNORE):
+        return None
+    for k, v in CALL_APPS.items():
+        if k in exe:
+            return v
+    if exe == "msedgewebview2.exe":  # new WhatsApp Desktop runs its calls inside WebView2
+        return "WhatsApp" if call_window_title() or _whatsapp_running() else None
+    if include_browsers and exe in BROWSERS:
+        return "Browser call (WhatsApp Web)"
+    return None
+
+
+def _whatsapp_running() -> bool:
+    return any("whatsapp" in t.lower() for t in _window_titles())
+
+
+def call_app_using_mic(include_browsers: bool) -> str | None:
+    # 1) Core Audio: which programs are capturing from a microphone right now
+    try:
+        for exe in apps_recording_now():
+            label = _label_for_exe(exe, include_browsers)
+            if label:
+                return label
+    except Exception as e:
+        log("core audio check: " + repr(e))
+    # 2) Windows privacy registry (older builds), 3) call window title
+    return _call_app_registry(include_browsers)
+
+
+def _call_app_registry(include_browsers: bool) -> str | None:
+    """Windows records which app is using the microphone right now (LastUsedTimeStop = 0)."""
+    base = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    browser = None
+
+    def active(key) -> bool:
+        try:
+            start, _ = winreg.QueryValueEx(key, "LastUsedTimeStart")
+            stop, _ = winreg.QueryValueEx(key, "LastUsedTimeStop")
+            return start > 0 and stop == 0
+        except OSError:
+            return False
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                name = winreg.EnumKey(root, i)
+                if name == "NonPackaged":
+                    with winreg.OpenKey(root, name) as np_key:
+                        for j in range(winreg.QueryInfoKey(np_key)[0]):
+                            app = winreg.EnumKey(np_key, j)
+                            low = app.lower()
+                            if any(x in low for x in IGNORE):
+                                continue
+                            label = next((v for k, v in CALL_APPS.items() if k in low), None)
+                            is_browser = any(b in low for b in BROWSERS)
+                            if not label and not is_browser:
+                                continue
+                            with winreg.OpenKey(np_key, app) as k:
+                                if active(k):
+                                    if label:
+                                        return label
+                                    browser = "Browser call (WhatsApp Web)"
+                else:
+                    low = name.lower()
+                    label = next((v for k, v in CALL_APPS.items() if k in low), None)
+                    if label:
+                        with winreg.OpenKey(root, name) as k:
+                            if active(k):
+                                return label
+    except OSError:
+        pass
+    if browser and include_browsers:
+        return browser
+    # Fallback: a visible call window (WhatsApp Desktop "Voice call" etc.) while the mic is in use
+    t = call_window_title()
+    if t:
+        return "WhatsApp" if "whatsapp" in t.lower() or not any(w in t.lower() for w in ("zoom", "teams", "meet")) else t
+    return None
+
+
+def _window_titles() -> list[str]:
+    user32 = ctypes.windll.user32
+    out: list[str] = []
+    proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def cb(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                out.append(buf.value.strip())
+        return True
+
+    try:
+        user32.EnumWindows(proto(cb), 0)
+    except Exception:
+        pass
+    return out
+
+
+def call_window_title() -> str:
+    """A visible window whose title says it is a call (not our own window)."""
+    for t in _window_titles():
+        low = t.lower()
+        if "followfk" in low or "callscribe" in low:
+            continue
+        # browser tabs ("… video call tutorial - Google Chrome") are not calls; browsers are found via the mic
+        if any(b in low for b in ("google chrome", "microsoft edge", "mozilla firefox", "brave", "opera", "youtube")):
+            continue
+        if any(w in low for w in ("voice call", "video call", "audio call", "whatsapp call")):
+            return t
+    return ""
+
+
+def whatsapp_window_name() -> str:
+    """WhatsApp's call window title is usually the contact's name."""
+    found = [t for t in _window_titles() if any(k in t.lower() for k in ("voice call", "video call", "audio call", "calling")) and "followfk" not in t.lower()]
+    for t in found:
+        for sep in (" - ", " | ", " – "):
+            t = t.split(sep)[0]
+        t = t.replace("Voice call", "").replace("Video call", "").replace("WhatsApp", "").strip(" -:|")
+        if 2 <= len(t) <= 40:
+            return t
+    return ""
+
+
+# ----------------------------------------------------------------------------- recording
+def _mono16k(data: bytes, channels: int, rate: int) -> np.ndarray:
+    a = np.frombuffer(data, dtype=np.int16)
+    if channels > 1:
+        a = a[: len(a) // channels * channels].reshape(-1, channels).mean(axis=1)
+    a = a.astype(np.float32)
+    if rate != RATE and len(a):
+        if rate % RATE == 0:
+            f = rate // RATE
+            a = a[: len(a) // f * f].reshape(-1, f).mean(axis=1)
+        else:
+            n = max(1, int(round(len(a) * RATE / rate)))
+            a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a)
+    return np.clip(a, -32768, 32767).astype(np.int16)
+
+
+class Recorder:
+    """Mic + WASAPI loopback -> two 16 kHz mono temp files -> stereo OGG."""
+
+    def __init__(self):
+        self.active = False
+        self.started = 0.0
+        self.source = ""
+        self.name_hint = ""
+        self.level_mic = 0.0
+        self.level_pc = 0.0
+        self._p = None
+        self._streams = []
+        self._mic_q: queue.Queue = queue.Queue()
+        self._pc_q: queue.Queue = queue.Queue()
+        self._writer = None
+        self._base: Path | None = None
+
+    def start(self, source: str):
+        if self.active:
+            return
+        p = pyaudio.PyAudio()
+        try:
+            wasapi = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+            spk = p.get_device_info_by_index(wasapi["defaultOutputDevice"])
+            loop = next((p.get_device_info_by_index(i) for i in range(p.get_device_count())
+                         if p.get_device_info_by_index(i).get("isLoopbackDevice") and p.get_device_info_by_index(i)["name"].startswith(spk["name"])), None)
+            if loop is None:
+                loop = next((p.get_device_info_by_index(i) for i in range(p.get_device_count()) if p.get_device_info_by_index(i).get("isLoopbackDevice")), None)
+            mic = p.get_device_info_by_index(wasapi["defaultInputDevice"])
+            if loop is None:
+                raise RuntimeError("No speaker loopback device found")
+            self._base = QUEUE_DIR / f"pc_{datetime.now():%Y%m%d_%H%M%S}"
+            self._mic_raw = open(str(self._base) + ".mic.raw", "wb")
+            self._pc_raw = open(str(self._base) + ".pc.raw", "wb")
+            mic_ch = max(1, min(2, int(mic["maxInputChannels"])))
+            mic_rate = int(mic["defaultSampleRate"])
+            loop_ch = max(1, int(loop["maxInputChannels"]))
+            loop_rate = int(loop["defaultSampleRate"])
+
+            def mic_cb(data, frames, t, status):
+                self._mic_q.put(data)
+                return (None, pyaudio.paContinue)
+
+            def loop_cb(data, frames, t, status):
+                self._pc_q.put(data)
+                return (None, pyaudio.paContinue)
+
+            def silence_cb(data, frames, t, status):  # keeps loopback flowing when nothing plays
+                return (b"\x00" * frames * 2 * int(spk["maxOutputChannels"] or 2), pyaudio.paContinue)
+
+            self._streams = [
+                p.open(format=pyaudio.paInt16, channels=mic_ch, rate=mic_rate, input=True, input_device_index=mic["index"],
+                       frames_per_buffer=int(mic_rate / 10), stream_callback=mic_cb),
+                p.open(format=pyaudio.paInt16, channels=loop_ch, rate=loop_rate, input=True, input_device_index=loop["index"],
+                       frames_per_buffer=int(loop_rate / 10), stream_callback=loop_cb),
+            ]
+            try:
+                self._streams.append(p.open(format=pyaudio.paInt16, channels=int(spk["maxOutputChannels"] or 2), rate=int(spk["defaultSampleRate"]),
+                                            output=True, output_device_index=spk["index"], stream_callback=silence_cb))
+            except Exception:
+                pass
+            self._p = p
+            self._fmt = (mic_ch, mic_rate, loop_ch, loop_rate)
+            self.active = True
+            self.started = time.time()
+            self.source = source
+            self.name_hint = whatsapp_window_name()
+            self._writer = threading.Thread(target=self._write_loop, daemon=True)
+            self._writer.start()
+            log(f"Recording started ({source}) {self.name_hint}")
+        except Exception:
+            p.terminate()
+            raise
+
+    def _write_loop(self):
+        mic_ch, mic_rate, loop_ch, loop_rate = self._fmt
+        while self.active or not self._mic_q.empty() or not self._pc_q.empty():
+            moved = False
+            while not self._mic_q.empty():
+                a = _mono16k(self._mic_q.get(), mic_ch, mic_rate)
+                self.level_mic = float(np.abs(a).mean()) / 3000 if len(a) else 0
+                self._mic_raw.write(a.tobytes()); moved = True
+            while not self._pc_q.empty():
+                a = _mono16k(self._pc_q.get(), loop_ch, loop_rate)
+                self.level_pc = float(np.abs(a).mean()) / 3000 if len(a) else 0
+                self._pc_raw.write(a.tobytes()); moved = True
+            if not moved:
+                time.sleep(0.2)
+
+    def stop(self) -> dict | None:
+        if not self.active:
+            return None
+        self.active = False
+        for s in self._streams:
+            try:
+                s.stop_stream(); s.close()
+            except Exception:
+                pass
+        self._streams = []
+        if self._writer:
+            self._writer.join(timeout=10)
+        self._mic_raw.close(); self._pc_raw.close()
+        if self._p:
+            self._p.terminate(); self._p = None
+        secs = time.time() - self.started
+        base = self._base
+        mic_f, pc_f = Path(str(base) + ".mic.raw"), Path(str(base) + ".pc.raw")
+        try:
+            if secs < MIN_CALL_SEC:
+                log(f"Too short ({int(secs)}s), not saved")
+                return None
+            out = Path(str(base) + ".ogg")
+            n = max(mic_f.stat().st_size, pc_f.stat().st_size) // 2
+            loud = 0.0
+            with sf.SoundFile(str(out), "w", samplerate=RATE, channels=2, format="OGG", subtype="VORBIS") as w, \
+                    mic_f.open("rb") as fm, pc_f.open("rb") as fp:
+                block = RATE * 30
+                for _ in range(0, n, block):
+                    a = np.frombuffer(fm.read(block * 2), dtype=np.int16)
+                    b = np.frombuffer(fp.read(block * 2), dtype=np.int16)
+                    m = max(len(a), len(b))
+                    if m == 0:
+                        break
+                    st = np.zeros((m, 2), dtype=np.float32)
+                    st[: len(a), 0] = a / 32768.0
+                    st[: len(b), 1] = b / 32768.0
+                    loud = max(loud, float(np.abs(st).mean()))
+                    w.write(st)
+            if loud < 0.0015:
+                out.unlink(missing_ok=True)
+                log("Silent recording, not saved")
+                return None
+            meta = {"file": out.name, "source": self.source, "name_hint": self.name_hint, "seconds": int(secs),
+                    "recorded_at": datetime.fromtimestamp(self.started, timezone.utc).isoformat(), "attempts": 0, "next_try": 0}
+            Path(str(base) + ".json").write_text(json.dumps(meta), encoding="utf-8")
+            log(f"Saved {out.name} ({int(secs)}s)")
+            return meta
+        finally:
+            mic_f.unlink(missing_ok=True)
+            pc_f.unlink(missing_ok=True)
+
+
+# ----------------------------------------------------------------------------- engine
+class Engine:
+    def __init__(self, ui_update):
+        self.rec = Recorder()
+        self.ui_update = ui_update
+        self.status = "Starting…"
+        self.service_on = True
+        self.last_error = ""
+        self.manual = False
+        self._stop = threading.Event()
+        self._wake = threading.Event()        # upload now (a call just ended)
+        self.live = {"state": "idle"}         # shown live in the CRM website
+        self._dev = None                      # cached mic / loopback check
+
+    def start(self):
+        threading.Thread(target=self._watch, daemon=True).start()
+        threading.Thread(target=self._uploader, daemon=True).start()
+
+    def _set(self, s):
+        self.status = s
+        self.ui_update()
+
+    def _live(self, state: str, **extra):
+        """Tells the CRM website right away: recording / uploading / idle."""
+        self.live = {"state": state, "at": datetime.now(timezone.utc).isoformat(), **extra}
+        threading.Thread(target=self._beat, kwargs={"quick": True}, daemon=True).start()
+
+    def toggle_manual(self):
+        if self.rec.active:
+            self.manual = False
+            self._finish()
+        else:
+            try:
+                self.manual = True
+                self.rec.start("Manual recording")
+                self._live("recording", source="Manual recording", since=datetime.now(timezone.utc).isoformat(), who="")
+                self._set("Recording (manual)… press Stop when the call ends")
+            except Exception as e:
+                self.manual = False
+                self._set(f"Could not start recording: {e}")
+
+    def _finish(self):
+        meta = None
+        try:
+            meta = self.rec.stop()
+        except Exception as e:
+            log("stop error: " + "".join(traceback.format_exception_only(type(e), e)))
+        if meta:
+            self._live("uploading", seconds=meta.get("seconds", 0), who=meta.get("name_hint", ""))
+            self._wake.set()
+        else:
+            self._live("idle", note="too short or silent: not saved")
+        self._set("Waiting for a call…")
+
+    def _watch(self):
+        on, off = 0, 0
+        last_cfg = 0.0
+        while not self._stop.is_set():
+            try:
+                if time.time() - last_cfg > 600:
+                    cfg = cloud.app_config()
+                    self.service_on = cfg.get("service_enabled", True) is not False
+                    last_cfg = time.time()
+                st = load_state()
+                if not cloud.logged_in():
+                    self._set("Not logged in"); time.sleep(3); continue
+                if not self.service_on:
+                    if self.rec.active and not self.manual:
+                        self._finish()
+                    self._set("FollowFK is paused by the admin"); time.sleep(5); continue
+                if st.get("paused"):
+                    self._set("Auto recording is paused"); time.sleep(2); continue
+                if self.manual:
+                    time.sleep(1); continue
+                src = call_app_using_mic(st.get("browsers", True))
+                if src:
+                    on += 1; off = 0
+                    if not self.rec.active and on >= 2:
+                        try:
+                            self.rec.start(src)
+                            self._live("recording", source=src, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
+                            self._set(f"Recording {src} call…")
+                        except Exception as e:
+                            self.last_error = f"Recording could not start: {e}"
+                            log(self.last_error); time.sleep(5)
+                    elif self.rec.active and time.time() - self.rec.started > MAX_CALL_SEC:
+                        self._finish()
+                    elif self.rec.active and not self.rec.name_hint:
+                        self.rec.name_hint = whatsapp_window_name()
+                        if self.rec.name_hint:
+                            self._live("recording", source=self.rec.source, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
+                else:
+                    on = 0
+                    if self.rec.active:
+                        off += 1
+                        if off >= 3:
+                            self._finish(); off = 0
+                    elif not self.status.startswith("Waiting"):
+                        self._set("Waiting for a call…")
+            except Exception as e:
+                log("watch error: " + repr(e))
+            time.sleep(1.0)
+
+    def pending(self) -> list[Path]:
+        return sorted(QUEUE_DIR.glob("*.json"))
+
+    def _uploader(self):
+        last_beat = 0.0
+        while not self._stop.is_set():
+            try:
+                if cloud.logged_in() and self.service_on:
+                    for meta_f in self.pending():
+                        self._upload_one(meta_f)
+                    if time.time() - last_beat > 900:
+                        self._beat(); last_beat = time.time()
+            except Exception as e:
+                log("upload loop: " + repr(e))
+            self.ui_update()
+            self._wake.wait(20)
+            self._wake.clear()
+
+    def _upload_one(self, meta_f: Path):
+        meta = json.loads(meta_f.read_text(encoding="utf-8"))
+        if meta.get("next_try", 0) > time.time():
+            return
+        audio = QUEUE_DIR / meta["file"]
+        if not audio.exists():
+            meta_f.unlink(missing_ok=True); return
+        uid = load_state().get("user_id")
+        path = f"{uid}/pc/{meta['recorded_at'][:7]}/{device_id()[:8]}_{audio.name}"
+        try:
+            cloud.upload(audio, path, "audio/ogg")
+            cloud.add_job({
+                "source": "pc", "device_id": device_id(), "file_key": f"pc_{device_id()[:8]}_{audio.name}",
+                "audio_path": path, "file_name": audio.name, "mime": "audio/ogg", "size_bytes": audio.stat().st_size,
+                "duration_sec": meta["seconds"], "recorded_at": meta["recorded_at"], "mode": "pc",
+                "name_hint": meta.get("name_hint", "")[:80], "phone_hint": "",
+            })
+            audio.unlink(missing_ok=True); meta_f.unlink(missing_ok=True)
+            save_state(last_upload=time.time())
+            self.last_error = ""
+            log(f"Uploaded {audio.name}")
+            self._live("processing", file_key=f"pc_{device_id()[:8]}_{audio.name}", who=meta.get("name_hint", ""))
+        except Cloud.Error as e:
+            if e.code == 401:
+                self._set("Please log in again"); return
+            if e.code == 413:
+                log(str(e)); audio.rename(audio.with_suffix(".toolarge.ogg")); meta_f.unlink(missing_ok=True); return
+            self._retry(meta_f, meta, str(e))
+        except Exception as e:
+            self._retry(meta_f, meta, repr(e))
+
+    def _retry(self, meta_f: Path, meta: dict, err: str):
+        meta["attempts"] = meta.get("attempts", 0) + 1
+        meta["next_try"] = time.time() + min(6 * 3600, 60 * 2 ** min(meta["attempts"], 8))
+        meta_f.write_text(json.dumps(meta), encoding="utf-8")
+        self.last_error = err[:200]
+        log(f"Upload failed (will retry): {err}")
+
+    def _beat(self, quick: bool = False):
+        try:
+            if self._dev is None or (not quick and not self.rec.active):
+                p = pyaudio.PyAudio()
+                try:
+                    w = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+                    self._dev = (w["defaultInputDevice"] >= 0,
+                                 any(p.get_device_info_by_index(i).get("isLoopbackDevice") for i in range(p.get_device_count())))
+                finally:
+                    p.terminate()
+            has_mic, has_loop = self._dev
+            cloud.heartbeat({"mic": has_mic, "loopback": has_loop, "autostart": autostart_enabled(),
+                             "queue": len(self.pending()), "browsers": load_state().get("browsers", True),
+                             "paused": bool(load_state().get("paused")), "live": self.live},
+                            load_state().get("last_upload"), self.last_error)
+        except Exception as e:
+            log("heartbeat: " + repr(e))
+
+
+# ----------------------------------------------------------------------------- Windows start-up
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def exe_command() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --background'
+    return f'"{sys.executable.replace("python.exe", "pythonw.exe")}" "{Path(__file__).resolve()}" --background'
+
+
+def autostart_enabled() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, APP_NAME)
+            return True
+    except OSError:
+        return False
+
+
+def set_autostart(on: bool):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, exe_command())
+        else:
+            try:
+                winreg.DeleteValue(k, APP_NAME)
+            except OSError:
+                pass
+
+
+# ----------------------------------------------------------------------------- window
+class App:
+    INK, MUTED, PRIMARY, GREEN, RED, AMBER, BG = "#1b1b1a", "#6c6b66", "#4f46e5", "#217a4f", "#c23a2e", "#a05a06", "#f6f6fb"
+
+    def __init__(self, background: bool):
+        self.root = tk.Tk()
+        self.root.title(APP_NAME)
+        self.root.geometry("440x520")
+        self.root.minsize(400, 460)
+        self.root.configure(bg=self.BG)
+        self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        self.engine = Engine(lambda: self.root.after(0, self.refresh))
+        self.frame = None
+        self._listen_single_instance()
+        self.render()
+        self.engine.start()
+        if background and cloud.logged_in():
+            self.root.withdraw()
+        self.root.after(1000, self.tick)
+
+    # single instance: a second start just shows this window
+    def _listen_single_instance(self):
+        def serve():
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", SINGLE_INSTANCE_PORT)); srv.listen(1)
+            while True:
+                c, _ = srv.accept(); c.close()
+                self.root.after(0, self.show)
+        threading.Thread(target=serve, daemon=True).start()
+
+    def show(self):
+        self.root.deiconify(); self.root.lift(); self.root.focus_force(); self.render()
+
+    def hide(self):
+        if cloud.logged_in():
+            self.root.withdraw()
+        else:
+            self.root.destroy(); os._exit(0)
+
+    def clear(self):
+        if self.frame:
+            self.frame.destroy()
+        self.frame = tk.Frame(self.root, bg=self.BG, padx=22, pady=20)
+        self.frame.pack(fill="both", expand=True)
+        return self.frame
+
+    def label(self, parent, text, size=10, color=None, bold=False, **kw):
+        l = tk.Label(parent, text=text, bg=parent["bg"], fg=color or self.INK, font=("Segoe UI", size, "bold" if bold else "normal"),
+                     justify="left", anchor="w", wraplength=380, **kw)
+        l.pack(fill="x", anchor="w")
+        return l
+
+    def button(self, parent, text, cmd, primary=False):
+        b = tk.Button(parent, text=text, command=cmd, relief="flat", cursor="hand2", font=("Segoe UI", 10, "bold" if primary else "normal"),
+                      bg=self.PRIMARY if primary else "#ffffff", fg="#ffffff" if primary else self.INK,
+                      activebackground="#4338ca" if primary else "#eeeef5", activeforeground="#ffffff" if primary else self.INK,
+                      padx=14, pady=8, bd=0, highlightthickness=1, highlightbackground=self.PRIMARY if primary else "#d7d6e0")
+        b.pack(fill="x", pady=4)
+        return b
+
+    def render(self):
+        if cloud.logged_in():
+            self.home()
+        else:
+            self.login()
+
+    def login(self):
+        f = self.clear()
+        self.label(f, "FollowFK Recorder", 18, bold=True)
+        self.label(f, "Log in with your FollowFK CRM account. Every call on this PC is then recorded by itself and its notes appear in your CRM.", 10, self.MUTED).pack(pady=(4, 16))
+        self.label(f, "Email", 9, self.MUTED)
+        email = ttk.Entry(f, font=("Segoe UI", 11)); email.pack(fill="x", pady=(2, 10), ipady=4)
+        email.insert(0, load_state().get("email", ""))
+        self.label(f, "Password", 9, self.MUTED)
+        pw = ttk.Entry(f, font=("Segoe UI", 11), show="•"); pw.pack(fill="x", pady=(2, 12), ipady=4)
+        msg = self.label(f, "", 9, self.RED)
+
+        def go():
+            msg.config(text="Logging in…", fg=self.MUTED)
+            self.root.update()
+            try:
+                cloud.sign_in(email.get().strip(), pw.get())
+                set_autostart(True)
+                log("Logged in as " + email.get().strip())
+                threading.Thread(target=self.engine._beat, daemon=True).start()
+                self.render()
+                from tkinter import messagebox
+                messagebox.showinfo(APP_NAME, "Done! The recorder now works quietly in the background and starts with Windows.\n\n"
+                                    "During a call your FollowFK CRM shows \"Recording…\", and the AI notes open there by themselves.")
+                self.root.withdraw()
+                os.startfile(WEB_APP)
+            except Exception as e:
+                msg.config(text=str(e), fg=self.RED)
+
+        pw.bind("<Return>", lambda e: go())
+        self.button(f, "Log in", go, primary=True)
+        link = self.label(f, "No account? Create one free on the website", 9, self.PRIMARY, cursor="hand2")
+        link.bind("<Button-1>", lambda e: os.startfile(WEB_APP))
+
+    def home(self):
+        f = self.clear()
+        self.label(f, "FollowFK Recorder", 16, bold=True)
+        self.label(f, f"{load_state().get('email', '')} · v{VERSION}", 9, self.MUTED)
+        card = tk.Frame(f, bg="#ffffff", padx=16, pady=14, highlightthickness=1, highlightbackground="#e7e6ef")
+        card.pack(fill="x", pady=14)
+        self.st_title = self.label(card, "", 13, bold=True)
+        self.st_text = self.label(card, "", 9, self.MUTED)
+        self.rec_btn = self.button(f, "Record now (manual)", self.engine.toggle_manual, primary=True)
+
+        opts = tk.Frame(f, bg=self.BG); opts.pack(fill="x", pady=(8, 4))
+        self.v_auto = tk.BooleanVar(value=autostart_enabled())
+        self.v_pause = tk.BooleanVar(value=not load_state().get("paused", False))
+        self.v_browser = tk.BooleanVar(value=load_state().get("browsers", True))
+        for text, var, fn in (
+            ("Record calls automatically", self.v_pause, lambda: save_state(paused=not self.v_pause.get())),
+            ("Also record browser calls (WhatsApp Web, Meet)", self.v_browser, lambda: save_state(browsers=self.v_browser.get())),
+            ("Start with Windows", self.v_auto, lambda: set_autostart(self.v_auto.get())),
+        ):
+            tk.Checkbutton(opts, text=text, variable=var, command=fn, bg=self.BG, fg=self.INK, anchor="w",
+                           activebackground=self.BG, font=("Segoe UI", 10)).pack(fill="x")
+        row = tk.Frame(f, bg=self.BG); row.pack(fill="x", pady=(10, 0))
+        tk.Button(row, text="Open CRM", command=lambda: os.startfile(WEB_APP), relief="flat", bg="#ffffff", padx=10, pady=6).pack(side="left")
+        tk.Button(row, text="Log file", command=lambda: os.startfile(str(LOG_FILE)) if LOG_FILE.exists() else None, relief="flat", bg="#ffffff", padx=10, pady=6).pack(side="left", padx=6)
+        tk.Button(row, text="Log out", command=self.logout, relief="flat", bg="#ffffff", fg=self.RED, padx=10, pady=6).pack(side="right")
+        self.label(f, "Closing this window keeps the recorder running in the background. Open it again from the Start menu.", 8, self.MUTED).pack(pady=(14, 0))
+        self.refresh()
+
+    def logout(self):
+        cloud.sign_out()
+        set_autostart(False)
+        self.render()
+
+    def refresh(self):
+        if not cloud.logged_in() or not hasattr(self, "st_title") or not self.st_title.winfo_exists():
+            if not cloud.logged_in() and self.frame and hasattr(self, "st_title"):
+                self.render()
+            return
+        e = self.engine
+        q = len(e.pending())
+        if e.rec.active:
+            secs = int(time.time() - e.rec.started)
+            self.st_title.config(text=f"● Recording {secs // 60:02d}:{secs % 60:02d}", fg=self.RED)
+            who = f" with {e.rec.name_hint}" if e.rec.name_hint else ""
+            self.st_text.config(text=f"{e.rec.source}{who}. Stops by itself when the call ends.")
+        else:
+            ok = e.service_on and not load_state().get("paused")
+            self.st_title.config(text="Ready" if ok else "Paused", fg=self.GREEN if ok else self.AMBER)
+            self.st_text.config(text=(e.status + (f"\n{q} recording(s) waiting to upload" if q else "") + (f"\nLast problem: {e.last_error}" if e.last_error else "")))
+        self.rec_btn.config(text="Stop & save" if e.rec.active else "Record now (manual)", bg=self.RED if e.rec.active else self.PRIMARY)
+
+    def tick(self):
+        self.refresh()
+        self.root.after(1000, self.tick)
+
+    def run(self):
+        self.root.mainloop()
+
+
+def main():
+    background = "--background" in sys.argv
+    try:  # already running? show it instead
+        s = socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=1)
+        s.close()
+        return
+    except OSError:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    log(f"{APP_NAME} {VERSION} started")
+    App(background).run()
+
+
+if __name__ == "__main__":
+    main()

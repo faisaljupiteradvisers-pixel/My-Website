@@ -688,8 +688,8 @@ function viewApps() {
               <li>Log in with this same email and password. It starts with Windows from now on.</li>
               <li>Make a WhatsApp call: the recorder icon turns red while recording; notes appear under <a href="#/calls">Calls</a>.</li>
             </ol>
-            <p class="tiny muted">If Windows says <em>"Smart App Control blocked this app"</em>, this PC only allows signed apps and the recorder can't run here yet.
-              Use <strong>Record a call → Call on this computer</strong> on the dashboard instead: it records both voices in Chrome or Edge, without installing anything.</p>
+            <p class="tiny muted">If Windows says <em>"Smart App Control blocked this app"</em> (or the file does not open): open <strong>PowerShell</strong> from the Start menu, paste this one line and press Enter. It installs the same recorder through the official, signed Python:</p>
+            <div class="row" style="gap:6px;align-items:stretch"><input readonly id="psLine" style="flex:1;font-family:ui-monospace,Consolas,monospace;font-size:12px" value="irm ${esc(new URL("downloads/install-recorder.ps1", location.href).href)} | iex" /><button class="btn sm" type="button" data-action="copy-ps">${ico("copy", 14)}Copy</button></div>
           </details>
           <p class="tiny muted" style="margin:0">No install possible? Use the <strong>Record</strong> button at the top of this website for any call on this computer.</p>
         </div>
@@ -1277,6 +1277,7 @@ const ACTIONS = {
     rec.stage = "setup";
     renderRec();
   },
+  "copy-ps": async () => { const v = $("#psLine").value; try { await navigator.clipboard.writeText(v); toast("Copied: now paste it in PowerShell"); } catch (_) { $("#psLine").select(); } },
   "rec-close": () => { rec.stage = "idle"; rec.client = null; renderRec(); },
   "rec-mode": (el) => { rec.mode = el.dataset.mode; renderRec(); },
   async "rec-start"() {

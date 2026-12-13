@@ -17,3 +17,11 @@
   Content-Type: application/octet-stream
   Content-Disposition: attachment; filename="FollowFK-Recorder.exe"
   Cache-Control: no-cache
+
+/downloads/*.ps1
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: no-cache
+
+/downloads/*.py
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: no-cache
