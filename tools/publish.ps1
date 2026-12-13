@@ -28,4 +28,21 @@ if (-not (git status --porcelain)) { "Nothing new to publish."; exit 0 }
 git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message
 git push -q origin main
 if ($LASTEXITCODE -ne 0) { throw "git push failed" }
+
+# Second free address on GitHub Pages (branch gh-pages = only the web folder). Some internet
+# providers cut *.workers.dev over IPv6 in Chrome; github.io works there.
+$remote = git remote get-url origin
+$gh = Join-Path $env:TEMP "followfk_ghpages"
+if (Test-Path $gh) { Remove-Item $gh -Recurse -Force }
+Copy-Item (Join-Path $pub "web") $gh -Recurse
+Set-Location $gh
+git init -q
+git checkout -q -b gh-pages
+git add -A
+git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message
+git push -q -f $remote gh-pages
+$ghOk = $LASTEXITCODE -eq 0
+Set-Location $repo
+Remove-Item $gh -Recurse -Force
 "Published: $Message  (Cloudflare redeploys https://followfk.followfk.workers.dev in 1-2 minutes)"
+if ($ghOk) { "Also on GitHub Pages: https://faisaljupiteradvisers-pixel.github.io/My-Website/" } else { "GitHub Pages push FAILED" }
