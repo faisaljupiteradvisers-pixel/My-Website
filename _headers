@@ -1,0 +1,27 @@
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), geolocation=(), microphone=(self), display-capture=(self)
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.paddle.com; media-src 'self' blob:; connect-src 'self' https://*.paddle.com https://wyggsdxplvduerqfeurq.supabase.co wss://wyggsdxplvduerqfeurq.supabase.co https://generativelanguage.googleapis.com; worker-src 'self'; frame-src https://*.paddle.com; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+
+/sw.js
+  Cache-Control: no-cache
+
+/downloads/*.apk
+  Content-Type: application/vnd.android.package-archive
+  Content-Disposition: attachment; filename="FollowFK-CallSync.apk"
+  Cache-Control: no-cache
+
+/downloads/*.exe
+  Content-Type: application/octet-stream
+  Content-Disposition: attachment; filename="FollowFK-Recorder.exe"
+  Cache-Control: no-cache
+
+/downloads/*.ps1
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: no-cache
+
+/downloads/*.py
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: no-cache
