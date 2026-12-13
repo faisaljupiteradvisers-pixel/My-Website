@@ -2,13 +2,13 @@
 # (Smart App Control / SmartScreen). It uses the official, signed Python from python.org.
 #
 #   Paste in PowerShell:
-#   irm https://faisaljupiteradvisers-pixel.github.io/My-Website/downloads/install-recorder.ps1 | iex
+#   irm https://followfk.github.io/downloads/install-recorder.ps1 | iex
 #
 # What it does: 1) installs Python 3.12 for this Windows user if it is missing (winget),
 # 2) installs the 4 audio / network libraries the recorder needs, 3) downloads the recorder,
 # 4) starts it: log in once, after that it runs in the background and starts with Windows.
 $ErrorActionPreference = "Stop"
-$Base = "https://faisaljupiteradvisers-pixel.github.io/My-Website/downloads"
+$Base = "https://followfk.github.io/downloads"
 $Dir  = Join-Path $env:LOCALAPPDATA "FollowFK Recorder"
 function Say($t) { Write-Host "  $t" -ForegroundColor Cyan }
 

@@ -40,7 +40,7 @@ Functions (safe to run again). Secrets live in `C:\FollowFK_Data\secrets` (never
 - Windows: `pc-recorder/build.ps1` (needs `pip install -r requirements.txt pyinstaller`).
 
 ## Live setup (done 12 Dec 2026)
-- Website: **https://faisaljupiteradvisers-pixel.github.io/My-Website/** (GitHub Pages, branch gh-pages = web folder; free). Old address https://followfk.followfk.workers.dev forwards there (Cloudflare Worker "followfk", static assets from `web/`
+- Website: **https://followfk.github.io** (repo FollowFK/followfk.github.io = web folder; free). Older addresses (workers.dev, https://faisaljupiteradvisers-pixel.github.io/My-Website/) forward there (Cloudflare Worker "followfk", static assets from `web/`
   via `wrangler.jsonc`; every push to GitHub redeploys it).
 - GitHub: `faisaljupiteradvisers-pixel/My-Website` holds **only this folder**, as clean snapshots without the
   old history. Publish copy: `C:\FollowFK_Data\publish` (copy changed files there, commit, `git push`).

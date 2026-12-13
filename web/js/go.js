@@ -1,3 +1,3 @@
-// The main address is the free GitHub Pages site: the old *.workers.dev address forwards there
-// (some internet providers cut *.workers.dev), so everybody uses one address and one login.
-if (/\.workers\.dev$/.test(location.hostname)) location.replace("https://faisaljupiteradvisers-pixel.github.io/My-Website/" + location.search + location.hash);
+// The main address is https://followfk.github.io (free GitHub Pages, no personal name in it).
+// Old addresses (workers.dev, the first GitHub Pages address) forward there, keeping the #/route.
+if (/\.workers\.dev$/.test(location.hostname) || location.hostname === "faisaljupiteradvisers-pixel.github.io") location.replace("https://followfk.github.io/" + location.search + location.hash);

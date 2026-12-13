@@ -42,7 +42,10 @@ git add -A
 git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message
 git push -q -f $remote gh-pages
 $ghOk = $LASTEXITCODE -eq 0
+# Main address https://followfk.github.io = repo FollowFK/followfk.github.io (branch main)
+git push -q -f https://github.com/FollowFK/followfk.github.io.git HEAD:main
+$ghOk = $ghOk -and ($LASTEXITCODE -eq 0)
 Set-Location $repo
 Remove-Item $gh -Recurse -Force
-"Published: $Message  (main address: GitHub Pages, about 1 minute; old workers.dev forwards there)"
-if ($ghOk) { "Also on GitHub Pages: https://faisaljupiteradvisers-pixel.github.io/My-Website/" } else { "GitHub Pages push FAILED" }
+"Published: $Message  (about 1 minute)"
+if ($ghOk) { "Live on https://followfk.github.io (old addresses forward there)" } else { "GitHub Pages push FAILED" }
