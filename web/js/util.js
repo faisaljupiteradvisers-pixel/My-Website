@@ -175,6 +175,13 @@ export function richText(text, { titleFirstLine = false } = {}) {
       first = false;
       continue;
     }
+    // a long "Label: text" line (e.g. Current Status, Next Follow-up): keep it as a paragraph with a bold label
+    const lab = line.match(/^([^:]{2,32}):\s+(.+)$/);
+    if (lab && !/[.!?]$/.test(lab[1]) && lab[1].split(" ").length <= 5) {
+      out.push(`<p><b class="r-lab">${esc(lab[1])}:</b> ${esc(lab[2])}</p>`);
+      first = false;
+      continue;
+    }
     out.push(`<p>${esc(line)}</p>`);
     first = false;
   }

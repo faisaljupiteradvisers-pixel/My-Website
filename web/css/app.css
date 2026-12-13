@@ -308,11 +308,13 @@ details[open] summary { margin-bottom: 6px; }
 .rich { font-size: 14.5px; line-height: 1.7; color: var(--text); word-break: break-word; }
 .rich p { margin: 0 0 12px; }
 .rich .r-title { font-size: 17px; font-weight: 600; line-height: 1.4; margin: 0 0 16px; letter-spacing: -.02em; }
-.rich .r-h { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 22px 0 8px; letter-spacing: 0; }
+.rich .r-h { font-size: 14px; font-weight: 700; color: var(--muted); margin: 22px 0 8px; letter-spacing: 0; }
 .rich .r-h:first-child { margin-top: 0; }
 .rich .r-kv { display: grid; grid-template-columns: minmax(110px, 34%) 1fr; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .rich .r-kv:first-of-type { border-top: 1px solid var(--border); }
-.rich .r-kv b { color: var(--muted); font-weight: 400; }
+.rich .r-kv b { color: var(--text); font-weight: 700; }
+.rich .r-lab { font-weight: 700; }
+.cv-col-h .copy-part { margin-left: auto; }
 .rich ul { margin: 0 0 12px; padding-left: 0; list-style: none; display: grid; gap: 6px; }
 .rich li { position: relative; padding-left: 16px; }
 .rich li::before { content: ""; position: absolute; left: 2px; top: .75em; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }

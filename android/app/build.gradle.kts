@@ -20,8 +20,8 @@ android {
         applicationId = "com.jupiter.callsync"
         minSdk = 26
         targetSdk = 34
-        versionCode = 33
-        versionName = "2.4.6"
+        versionCode = 34
+        versionName = "2.4.7"
     }
 
     signingConfigs {

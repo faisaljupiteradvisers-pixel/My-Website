@@ -1138,7 +1138,7 @@ function openCall(id) {
         ${client ? `<button class="btn sm" data-action="open-client" data-id="${client.id}">Open client</button>` : ""}
         ${client && isLinkedPhone(client.phone) ? `<button class="btn sm wa" data-action="wa" data-id="${client.id}">WhatsApp</button>` : ""}
         ${!c.crm_notes && /^storage:/.test(c.recording_id || "") ? `<button class="btn sm primary" data-action="ai-notes" data-id="${c.id}">${ico("key", 14)}Create AI notes</button>` : ""}
-        <button class="btn sm" data-action="copy-call" data-id="${c.id}">${ico("copy", 14)}Copy notes</button>
+        <button class="btn sm" data-action="copy-call" data-id="${c.id}">${ico("copy", 14)}Copy all</button>
         <button class="btn icon ghost" data-action="close-call" title="Close (Esc)" aria-label="Close">${ico("x", 18)}</button>
       </div>
     </div>
@@ -1148,11 +1148,11 @@ function openCall(id) {
       <button class="seg-btn" data-action="cv-tab" data-col="conv">Conversation</button>
     </div>
     <div class="cv-grid">
-      <section class="cv-col notes active"><div class="cv-col-h"><span class="dot"></span><h3>CRM notes</h3></div>
+      <section class="cv-col notes active"><div class="cv-col-h"><span class="dot"></span><h3>CRM notes</h3><button class="btn sm ghost copy-part" data-action="copy-part" data-id="${c.id}" data-part="crm_notes" title="Copy">${ico("copy", 13)}Copy</button></div>
         <div class="cv-col-b rich">${c.crm_notes ? richText(c.crm_notes, { titleFirstLine: true }) : `<div class="empty">No CRM notes for this call.</div>`}</div></section>
-      <section class="cv-col ai"><div class="cv-col-h"><span class="dot"></span><h3>AI assessment &amp; suggestions</h3></div>
+      <section class="cv-col ai"><div class="cv-col-h"><span class="dot"></span><h3>AI assessment &amp; suggestions</h3><button class="btn sm ghost copy-part" data-action="copy-part" data-id="${c.id}" data-part="ai_assessment" title="Copy">${ico("copy", 13)}Copy</button></div>
         <div class="cv-col-b rich">${c.ai_assessment ? richText(c.ai_assessment) : `<div class="empty">No AI assessment for this call.</div>`}</div></section>
-      <section class="cv-col conv"><div class="cv-col-h"><span class="dot"></span><h3>Full conversation</h3><span class="spacer"></span><span class="tiny muted">${turns} messages</span></div>
+      <section class="cv-col conv"><div class="cv-col-h"><span class="dot"></span><h3>Full conversation</h3><span class="spacer"></span><span class="tiny muted">${turns} messages</span><button class="btn sm ghost copy-part" style="margin-left:8px" data-action="copy-part" style="margin-left:8px" data-id="${c.id}" data-part="conversation" title="Copy">${ico("copy", 13)}Copy</button></div>
         <div class="cv-col-b">${c.conversation ? conversationHtml(c.conversation) : `<div class="empty">No transcript saved.</div>`}</div></section>
     </div>`;
   box.hidden = false;
@@ -1381,6 +1381,11 @@ const ACTIONS = {
   "copy-call": (el) => {
     const c = state.calls.find((x) => String(x.id) === el.dataset.id);
     copyText([c.crm_notes, c.ai_assessment].filter(Boolean).join("\n\n"));
+  },
+  "copy-part": (el) => {
+    const c = state.calls.find((x) => String(x.id) === el.dataset.id);
+    const v = c && c[el.dataset.part];
+    if (v) copyText(String(v)); else toast("Nothing to copy");
   },
   "open-call": (el) => openCall(el.dataset.id),
   "close-drawer": () => closeDrawer(),

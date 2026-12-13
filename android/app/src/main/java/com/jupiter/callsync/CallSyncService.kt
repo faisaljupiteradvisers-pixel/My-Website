@@ -498,7 +498,7 @@ class CallSyncService : Service() {
         val toggle = PendingIntent.getService(this, 1, Intent(this, CallSyncService::class.java).setAction(ACTION_TOGGLE_REC), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CH_STATUS)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (manualRecording) "Recording chal rahi hai" else "FollowFK CallSync")
+            .setContentTitle(if (manualRecording) "Recording chal rahi hai" else "FollowFK")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)

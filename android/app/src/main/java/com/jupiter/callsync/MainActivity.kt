@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loginScreen() {
-        root.addView(hero("FollowFK CallSync", "Apne FollowFK CRM account se login karein. Phir har call ki recording khud CRM mein notes ke sath aa jayegi."))
+        root.addView(hero("FollowFK", "Apne FollowFK CRM account se login karein. Phir har call ki recording khud CRM mein notes ke sath aa jayegi."))
         root.addView(gap(16))
         val card = card()
         val email = input("Email", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply { setText(Store.email(this@MainActivity)) }
@@ -146,7 +146,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun homeScreen() {
         val acc = account
-        root.addView(hero("FollowFK CallSync", "${acc?.name?.ifBlank { null } ?: Store.email(this)} · ${DeviceHelper.label()} · v${BuildConfig.VERSION_NAME}"))
+        root.addView(hero("FollowFK", "${acc?.name?.ifBlank { null } ?: Store.email(this)} · ${DeviceHelper.label()} · v${BuildConfig.VERSION_NAME}"))
         root.addView(gap(14))
 
         // admin switch / notice / update

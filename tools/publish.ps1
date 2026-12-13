@@ -29,23 +29,22 @@ git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" co
 git push -q origin main
 if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 
-# Second free address on GitHub Pages (branch gh-pages = only the web folder). Some internet
-# providers cut *.workers.dev over IPv6 in Chrome; github.io works there.
-$remote = git remote get-url origin
-$gh = Join-Path $env:TEMP "followfk_ghpages"
-if (Test-Path $gh) { Remove-Item $gh -Recurse -Force }
-Copy-Item (Join-Path $pub "web") $gh -Recurse
-Set-Location $gh
-git init -q
-git checkout -q -b gh-pages
+# Website: https://followfk.github.io = repo FollowFK/followfk.github.io (branch main = the web folder).
+# A lasting local copy keeps its history, so only changed files are uploaded (the 24 MB recorder only when it changes).
+# The old address (faisaljupiteradvisers-pixel.github.io/My-Website, branch gh-pages) is no longer updated:
+# its go.js already forwards every visitor to the new address.
+$site = "C:\FollowFK_Data\site"
+if (-not (Test-Path (Join-Path $site ".git"))) {
+    New-Item -ItemType Directory -Force $site | Out-Null
+    Set-Location $site
+    git init -q; git checkout -q -b main
+}
+robocopy (Join-Path $pub "web") $site /MIR /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
+Set-Location $site
 git add -A
-git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message
-git push -q -f $remote gh-pages
+if (git status --porcelain) { git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message }
+git push -q -f https://github.com/FollowFK/followfk.github.io.git main
 $ghOk = $LASTEXITCODE -eq 0
-# Main address https://followfk.github.io = repo FollowFK/followfk.github.io (branch main)
-git push -q -f https://github.com/FollowFK/followfk.github.io.git HEAD:main
-$ghOk = $ghOk -and ($LASTEXITCODE -eq 0)
 Set-Location $repo
-Remove-Item $gh -Recurse -Force
 "Published: $Message  (about 1 minute)"
-if ($ghOk) { "Live on https://followfk.github.io (old addresses forward there)" } else { "GitHub Pages push FAILED" }
+if ($ghOk) { "Live on https://followfk.github.io" } else { "GitHub Pages push FAILED" }
