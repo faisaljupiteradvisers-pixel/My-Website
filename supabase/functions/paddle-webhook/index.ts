@@ -76,7 +76,9 @@ async function onPaid(d: any) {
   const { data: p } = await db.from("profiles").select("status, role, expires_at").eq("id", userId).maybeSingle();
   if (!p) return;
   const current = new Date(p.expires_at ?? 0).getTime();
-  const until = new Date(Math.max(current, end.getTime() + GRACE_MS)).toISOString();
+  // paying during the free trial: the unused trial days are kept on top of the paid month
+  const trialLeft = p.status === "trial" ? Math.max(0, current - Date.now()) : 0;
+  const until = new Date(Math.max(current, end.getTime() + GRACE_MS + trialLeft)).toISOString();
   await db.from("profiles").update({
     expires_at: p.role === "admin" ? p.expires_at : until,
     status: p.status === "blocked" || p.role === "admin" ? p.status : "active",
