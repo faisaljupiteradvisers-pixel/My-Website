@@ -153,6 +153,7 @@ class CrmActivity : AppCompatActivity() {
     }
 
     override fun onResume() {
+        visible = true
         super.onResume()
         if (!Store.loggedIn(this)) { startActivity(Intent(this, MainActivity::class.java)); finish(); return }
         CallSyncService.start(this)
@@ -163,13 +164,15 @@ class CrmActivity : AppCompatActivity() {
         web.onResume()
     }
 
-    override fun onPause() { super.onPause(); try { unregisterReceiver(statusReceiver) } catch (_: Exception) {}; if (::web.isInitialized) web.onPause() }
+    override fun onPause() { super.onPause(); visible = false; try { unregisterReceiver(statusReceiver) } catch (_: Exception) {}; if (::web.isInitialized) web.onPause() }
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if (::web.isInitialized) web.saveState(out) }
     override fun onDestroy() { if (::web.isInitialized) web.destroy(); super.onDestroy() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     companion object {
+        /** The CRM screen is open (its own web recorder must not look like a WhatsApp call). */
+        @Volatile var visible = false
         const val EXTRA_URL = "url"
         /** supabase-js default storage key: sb-<project ref>-auth-token */
         val STORAGE_KEY = "sb-" + Uri.parse(Cloud.URL_BASE).host!!.substringBefore('.') + "-auth-token"

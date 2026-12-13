@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
@@ -94,6 +95,10 @@ class CallSyncService : Service() {
     private var micFile: File? = null
     private var micStart = 0L
     private var lastBeat = 0L
+    // WhatsApp / internet calls (seen as the phone's audio mode "in communication")
+    @Volatile private var voipOn = false
+    @Volatile private var voipStart = 0L
+    @Volatile private var voipMic = false
 
     override fun onCreate() {
         super.onCreate()
@@ -101,6 +106,7 @@ class CallSyncService : Service() {
         channels()
         goForeground("Calls ka intezar…")
         watchCalls()
+        scope.launch { watchVoip() }
         loop = scope.launch {
             while (isActive) {
                 cycle(heartbeat = System.currentTimeMillis() - lastBeat > 15 * 60_000L)
@@ -248,9 +254,10 @@ class CallSyncService : Service() {
         }
     }
 
-    private fun queueOwn(f: File, dur: Int, started: Long) {
+    private fun queueOwn(f: File, dur: Int, started: Long, voip: Boolean = false) {
         if (!f.exists() || f.length() < 4000L) { f.delete(); return }
-        val (nh, ph) = Recordings.whoWasIt(this, f.name, System.currentTimeMillis(), dur)
+        // WhatsApp calls are not in the phone's call log: the AI takes the name from the conversation
+        val (nh, ph) = if (voip) "" to "" else Recordings.whoWasIt(this, f.name, System.currentTimeMillis(), dur)
         Store.enqueue(this, Store.Item("own_${f.name}_${f.length()}", f.absolutePath, f.name, f.length(), started + dur * 1000L,
             dur, "mic", nh, ph, 0, 0, "", true))
         scope.launch { cycle(heartbeat = false) }
@@ -264,13 +271,15 @@ class CallSyncService : Service() {
     }
 
     /** Pops up on top of the call screen: Save to CRM / Personal. */
-    private fun askDuringCall(start: Long) {
+    private fun askDuringCall(start: Long, voip: Boolean = false) {
         val code = (start / 1000L % 100_000L).toInt()
+        val body = if (voip) "Save: abhi se recording shuru (speaker ON rakhein taake client ki awaaz bhi aaye). Personal: kuch record nahi hoga."
+                   else "Save: recording se notes aur follow-up banenge.\nPersonal: kuch upload nahi hoga."
         val n = NotificationCompat.Builder(this, CH_ASK)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Ye call CRM mein save karein?")
-            .setContentText("Save: recording se notes aur follow-up banenge. Personal: kuch upload nahi hoga.")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Save: recording se notes aur follow-up banenge.\nPersonal: kuch upload nahi hoga."))
+            .setContentTitle(if (voip) "WhatsApp call: CRM mein save karein?" else "Ye call CRM mein save karein?")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setOngoing(true).setAutoCancel(false)
@@ -284,19 +293,23 @@ class CallSyncService : Service() {
         if (start <= 0L) return
         Store.decide(this, start, save)
         val nm = getSystemService(NotificationManager::class.java)
-        val live = lastState == TelephonyManager.CALL_STATE_OFFHOOK && callStart == start
+        val voip = voipOn && voipStart == start
+        val live = voip || (lastState == TelephonyManager.CALL_STATE_OFFHOOK && callStart == start)
         if (save) {
-            Store.log(this, "Call: Save to CRM")
-            // no phone recorder on this phone: record with the mic from now on
-            if (live && Store.micFallback(this) && !manualRecording && micRec == null) startMic(manual = false)
+            Store.log(this, if (voip) "WhatsApp call: Save to CRM" else "Call: Save to CRM")
+            // WhatsApp call, or no phone recorder on this phone: record with the mic from now on
+            if (voip && micRec == null && !manualRecording) { startMic(manual = false, voip = true); voipMic = micRec != null }
+            else if (live && Store.micFallback(this) && !manualRecording && micRec == null) startMic(manual = false)
+            if (voip && !CallAccessService.enabled(this)) alert("WhatsApp call ki awaaz ke liye 1 setting", "FollowFK kholen → Setup → \"WhatsApp calls\" ON karein. Is ke baghair Android mic ki jagah khamoshi deta hai.")
             if (live) nm.notify(ASK_ID, NotificationCompat.Builder(this, CH_ASK)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Save ho jayegi ✓").setContentText("Call khatam hote hi recording CRM mein jayegi.")
+                .setContentTitle(if (voip) "Recording chal rahi hai ✓" else "Save ho jayegi ✓")
+                .setContentText(if (voip) "Speaker ON rakhein taake client ki awaaz bhi record ho." else "Call khatam hote hi recording CRM mein jayegi.")
                 .setPriority(NotificationCompat.PRIORITY_LOW).setTimeoutAfter(8_000L).setAutoCancel(true).build())
             else nm.cancel(ASK_ID)
         } else {
             Store.log(this, "Call: Personal (upload nahi hogi)")
-            if (live && micRec != null && !manualRecording) stopMic(manual = false, discard = true)
+            if (live && micRec != null && !manualRecording) { stopMic(manual = false, discard = true); voipMic = false }
             nm.cancel(ASK_ID)
         }
         // a recording of this call may already be waiting
@@ -341,17 +354,54 @@ class CallSyncService : Service() {
         sendBroadcast(Intent(BROADCAST).setPackage(packageName))
     }
 
+    // ------------------------------------------------------------------ WhatsApp / internet calls
+    /** Android puts the audio in "communication" mode during WhatsApp / Meet / Messenger calls. */
+    private suspend fun watchVoip() {
+        val am = getSystemService(AudioManager::class.java)
+        var on = 0; var off = 0
+        while (scope.isActive) {
+            delay(1500L)
+            try {
+                val inCall = am.mode == AudioManager.MODE_IN_COMMUNICATION &&
+                    lastState == TelephonyManager.CALL_STATE_IDLE && !CrmActivity.visible && !manualRecording
+                if (inCall) { on++; off = 0 } else { off++; on = 0 }
+                if (!voipOn && on >= 2) {
+                    voipOn = true
+                    voipStart = System.currentTimeMillis() - 3000L
+                    if (serviceOff || !Store.autoSync(this)) continue
+                    if (Store.askMode(this)) askDuringCall(voipStart, voip = true)
+                    else if (CallAccessService.enabled(this)) { startMic(manual = false, voip = true); voipMic = micRec != null }
+                } else if (voipOn && off >= 2) {
+                    voipOn = false
+                    val start = voipStart
+                    Store.endCall(this, start, System.currentTimeMillis())
+                    getSystemService(NotificationManager::class.java).cancel(ASK_ID)
+                    if (voipMic) {
+                        voipMic = false
+                        val own = stopMicKeep()
+                        if (own != null) {
+                            if (own.second >= 10) queueOwn(own.first, own.second, start, voip = true)
+                            else own.first.delete()
+                        }
+                        sendBroadcast(Intent(BROADCAST).setPackage(packageName))
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     // ------------------------------------------------------------------ own mic recording
-    private fun startMic(manual: Boolean) {
+    private fun startMic(manual: Boolean, voip: Boolean = false) {
         if (!DeviceHelper.granted(this, Manifest.permission.RECORD_AUDIO) || micRec != null) return
         val dir = File(filesDir, "own_calls").apply { mkdirs() }
         val f = File(dir, "${if (manual) "manual" else "call"}_${System.currentTimeMillis()}.m4a")
         val sources = if (manual) listOf(MediaRecorder.AudioSource.MIC)
+        else if (voip) listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER)
         else if (Build.VERSION.SDK_INT <= 28) listOf(MediaRecorder.AudioSource.VOICE_CALL, MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
         else listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
         for (src in sources) {
             try {
-                goForeground(if (manual) "Recording… (Stop dabayen)" else "Call record ho rahi hai", mic = true)
+                goForeground(if (manual) "Recording… (Stop dabayen)" else if (voip) "WhatsApp call record ho rahi hai" else "Call record ho rahi hai", mic = true)
                 val mr = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
                 mr.setAudioSource(src)
                 mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)

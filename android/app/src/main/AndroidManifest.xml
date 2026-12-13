@@ -63,6 +63,20 @@
             android:exported="false"
             android:foregroundServiceType="dataSync|microphone" />
 
+        <!-- lets FollowFK use the mic during WhatsApp / internet calls (Android 10+); reads nothing from the screen -->
+        <service
+            android:name=".CallAccessService"
+            android:exported="false"
+            android:label="FollowFK call recording"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/call_access" />
+        </service>
+
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"

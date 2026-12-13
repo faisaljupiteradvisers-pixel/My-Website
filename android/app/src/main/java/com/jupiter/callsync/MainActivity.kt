@@ -257,6 +257,11 @@ class MainActivity : AppCompatActivity() {
             DeviceHelper.phoneRecorderHelp() + if (Store.flag(this, "native_seen")) "" else "\nON karne ke baad ek test call karein: recording yahan nazar aayegi.",
             Store.flag(this, "native_seen"), "Phone settings") { DeviceHelper.openPhoneRecorderSettings(this) })
         else out.add(Step("Call recording", "Is Android version par FollowFK khud call record karta hai.", Store.micFallback(this), "ON") { Store.setMicFallback(this, true); render() })
+        out.add(Step("WhatsApp calls (phone par)", "Accessibility → Installed apps → \"FollowFK call recording\" → ON. Agar switch band ho: App info → ⋮ (upar kona) → \"Allow restricted settings\", phir dobara. WhatsApp call par speaker ON rakhein taake client ki awaaz bhi aaye.",
+            CallAccessService.enabled(this), "Open") {
+            try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) { DeviceHelper.openAppDetails(this) }
+            toast("Installed apps → FollowFK call recording → ON")
+        })
         out.add(Step("Battery: Unrestricted", "Taake phone FollowFK ko background mein band na kare.",
             DeviceHelper.batteryUnrestricted(this), "Allow") { DeviceHelper.requestBattery(this) })
         if (DeviceHelper.hasAutostartScreen()) out.add(Step("${android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }}: Autostart", DeviceHelper.autostartHelp(),
