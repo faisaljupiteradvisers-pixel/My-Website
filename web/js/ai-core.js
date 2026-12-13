@@ -4,6 +4,7 @@
 // No DOM here: only fetch, Intl and plain JS.
 
 export const DEFAULT_MODEL = "gemini-3.5-flash";
+export const FALLBACK_MODEL = "gemini-3.5-flash-lite";
 export const INLINE_LIMIT = 15 * 1024 * 1024;
 
 // ---------- phone & time helpers ----------
@@ -156,7 +157,7 @@ async function uploadToGemini(blob, key) {
 }
 
 /** Sends the audio to Gemini with the user's own key; returns the parsed JSON. Errors carry .code: nokey | key | quota | audio | net */
-export async function analyzeCall(blob, { key, model, ...promptOpts }) {
+export async function analyzeCall(blob, { key, model, timeoutMs = 170000, ...promptOpts }) {
   if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
   const audioPart = blob.size > INLINE_LIMIT
     ? await uploadToGemini(blob, key)
@@ -165,25 +166,39 @@ export async function analyzeCall(blob, { key, model, ...promptOpts }) {
     contents: [{ parts: [{ text: buildPrompt(promptOpts) }, audioPart] }],
     generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
   };
+  // The chosen model first; if Google says it is busy / over its limit / too slow, the light model takes over.
+  const models = [...new Set([model || DEFAULT_MODEL, FALLBACK_MODEL])];
   let lastErr;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || DEFAULT_MODEL)}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok) {
-      const text = (((j.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || "").join("") || "";
-      try { return JSON.parse(text.replace(/^```json\s*|\s*```$/g, "")); }
-      catch (_) { lastErr = aiError("net", "The AI reply could not be read."); continue; }
+  for (const m of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let r, j;
+      try {
+        r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        j = await r.json().catch(() => ({}));
+      } catch (e) {
+        lastErr = aiError("net", /timeout|abort/i.test(String(e && (e.name || e.message))) ? "Gemini took too long to answer." : "Could not reach Gemini: " + (e && e.message));
+        if (/too long/.test(lastErr.message)) break; // slow model: go to the next one
+        await new Promise((res) => setTimeout(res, 2500));
+        continue;
+      }
+      if (r.ok) {
+        const text = (((j.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || "").join("") || "";
+        try { return JSON.parse(text.replace(/^```json\s*|\s*```$/g, "")); }
+        catch (_) { lastErr = aiError("net", "The AI reply could not be read."); continue; }
+      }
+      const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
+      if (r.status === 400 && /audio|file|media|mime|unsupported/i.test(msg) && !/api key/i.test(msg)) throw aiError("audio", "Gemini could not read this audio: " + msg);
+      if (r.status === 400 || r.status === 401 || r.status === 403) throw aiError("key", "Gemini did not accept the request: " + msg);
+      if (r.status === 404) { lastErr = aiError("key", `The Gemini model "${m}" is not available for your key.`); break; }
+      if (r.status === 429) { lastErr = aiError("quota", "Your Gemini key's limit is used up for now."); break; }
+      lastErr = aiError("net", r.status === 503 ? "Gemini is busy right now (high demand)." : "Gemini error: " + msg);
+      await new Promise((res) => setTimeout(res, 2500));
     }
-    const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
-    if (r.status === 429) throw aiError("quota", "Your Gemini key's limit is used up for now.");
-    if (r.status === 400 && /audio|file|media|mime|unsupported/i.test(msg) && !/api key/i.test(msg)) throw aiError("audio", "Gemini could not read this audio: " + msg);
-    if (r.status === 400 || r.status === 401 || r.status === 403) throw aiError("key", "Gemini did not accept the request: " + msg);
-    lastErr = aiError("net", "Gemini error: " + msg);
-    await new Promise((res) => setTimeout(res, 2500));
   }
   throw lastErr;
 }

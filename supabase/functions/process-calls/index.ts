@@ -82,6 +82,7 @@ async function processJob(job: Job) {
       key: s?.gemini_api_key || "", model: s?.gemini_model, mode: job.mode,
       me: s?.consultant_name || prof?.full_name, company: s?.company_name || prof?.business_name,
       tz, slots, clientHint: hint, recordedAt: job.recorded_at,
+      timeoutMs: 70000, // stay inside the Edge Function time limit; a slow model hands over to the light one
     }));
   } catch (e) {
     const code = (e as { code?: string }).code || "net";
