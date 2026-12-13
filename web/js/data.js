@@ -144,6 +144,26 @@ export async function listMyPayments(uid) {
 export async function adminListPayments() {
   return check(await sb.rpc("admin_list_payments")) || [];
 }
+// ---------- bank-transfer payments (009) ----------
+export async function getPaySettings() {
+  try { return check(await sb.from("pay_settings").select("*").eq("id", 1).maybeSingle()) || {}; }
+  catch (_) { return {}; }
+}
+export async function listMyPayRequests(uid) {
+  return check(await sb.from("payment_requests").select("*").eq("user_id", uid).order("created_at", { ascending: false }).limit(10)) || [];
+}
+export async function submitPayment({ months, reference, payer_name, paid_on }) {
+  return check(await sb.rpc("submit_payment", { months, reference, payer_name, paid_on: paid_on || null }));
+}
+export async function adminSetPaySettings(cfg) {
+  return check(await sb.rpc("admin_set_pay_settings", { cfg }));
+}
+export async function adminListPayRequests() {
+  return check(await sb.rpc("admin_list_payment_requests")) || [];
+}
+export async function adminReviewPayment(id, approve, note = "") {
+  return check(await sb.rpc("admin_review_payment", { req_id: id, approve, note }));
+}
 export async function adminSetConfig(cfg) {
   return check(await sb.rpc("admin_set_config", { cfg }));
 }

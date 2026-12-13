@@ -714,3 +714,14 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 .live-strip .ls-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--primary, #4f46e5); border-right-color: transparent; animation: spin .8s linear infinite; flex: none; }
 @keyframes ls-pulse { 70% { box-shadow: 0 0 0 10px rgba(229, 72, 77, 0); } 100% { box-shadow: 0 0 0 0 rgba(229, 72, 77, 0); } }
 @media (max-width: 720px) { .live-strip { top: auto; bottom: 76px; } }
+
+/* ---------- pay by bank transfer ---------- */
+.locked-pay { text-align: left; margin: 14px 0; }
+.pay-box { display: grid; gap: 10px; }
+.pay-price { font-size: 22px; }
+.pay-acc { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2, rgba(127,127,127,.06)); }
+.pay-row { display: grid; grid-template-columns: 120px 1fr auto; align-items: center; gap: 8px; word-break: break-all; }
+.pay-mine { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.pay-req { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#navAdmin[data-count]:not([data-count=""])::after { content: attr(data-count); margin-left: auto; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--red, #d33); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+@media (max-width: 560px) { .pay-row { grid-template-columns: 1fr auto; } .pay-row > .tiny { grid-column: 1 / -1; } }
