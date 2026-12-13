@@ -132,58 +132,21 @@ function showLocked(p) {
   else renderLockedPay();
 }
 // =====================================================================
-// Pay by bank transfer: the user sends the fee, submits the transaction ID,
-// the admin approves on the Admin page and access is extended server-side.
+// Paying: card only, through Paddle (Merchant of Record, seller shown as
+// "FollowFK"). No bank details are ever shown to users.
 // =====================================================================
-const pay = { settings: null, mine: [] };
-async function loadPay() {
-  const [s, mine] = await Promise.all([db.getPaySettings(), db.listMyPayRequests(state.user.id).catch(() => [])]);
-  pay.settings = s || {};
-  pay.mine = mine || [];
-}
-const rs = (n) => "Rs " + Number(n || 0).toLocaleString("en-US");
-const PAY_STATUS = { pending: ["average", "Waiting for approval"], approved: ["good", "Approved"], rejected: ["hot", "Not approved"] };
+async function loadPay() {}
 function payBoxHtml() {
   const cfg = state.appConfig || {};
-  const card = billing.billingOn(cfg) ? `
+  if (billing.billingOn(cfg)) return `
     <div class="pay-card">
       <div class="pay-price"><b>${esc(billing.priceLabel(cfg))}</b></div>
-      <p class="tiny muted">Pay with any debit / credit card (international online payments must be ON in your bank app). Your access starts at once.</p>
+      <p class="tiny muted">Pay with any debit / credit card (international online payments must be ON in your bank app). Your access starts at once; unused free-trial days are kept.</p>
       <button class="btn primary" type="button" data-action="pay-card">${ico("check", 15)}Pay by card</button>
       <p class="tiny muted">Secure checkout by Paddle.com, our reseller. Card details never reach FollowFK.</p>
-    </div>` : "";
-  const s = pay.settings || {};
-  if (!s.enabled || !(s.account_number || s.iban)) return card || `<p class="tiny muted">To pay for FollowFK, please contact FollowFK support.</p>`;
-  return card + (card ? `<p class="tiny muted" style="margin-top:6px">Or pay by bank transfer:</p>` : "") + bankBoxHtml(s);
-}
-function bankBoxHtml(s) {
-  const accRow = (label, v) => v ? `<div class="pay-row"><span class="tiny muted">${label}</span><b>${esc(v)}</b><button class="btn sm ghost" type="button" data-action="copy-text" data-text="${esc(v)}">${ico("copy", 13)}</button></div>` : "";
-  const months = [1, 2, 3, 6, 12];
-  const today = new Date().toISOString().slice(0, 10);
-  const mine = pay.mine.slice(0, 5).map((r) => {
-    const [cls, label] = PAY_STATUS[r.status] || ["", r.status];
-    return `<div class="pay-req"><span class="badge ${cls}">${label}</span><span class="tiny">${rs(r.amount)} · ${r.months} month${r.months > 1 ? "s" : ""} · ID ${esc(r.reference)} · ${new Date(r.created_at).toLocaleDateString("en-GB")}</span>${r.admin_note ? `<span class="tiny muted">${esc(r.admin_note)}</span>` : ""}</div>`;
-  }).join("");
-  return `
-    <div class="pay-box">
-      <div class="pay-price"><b>${rs(s.price_pkr)}</b> <span class="muted">/ month</span></div>
-      <p class="tiny"><b>1.</b> Send the fee to this bank account (bank app, JazzCash or Easypaisa → bank transfer):</p>
-      <div class="pay-acc">${accRow("Bank", s.bank_name)}${accRow("Account number", s.account_number)}${accRow("IBAN", s.iban)}</div>
-      ${s.note ? `<p class="tiny muted">${esc(s.note)}</p>` : ""}
-      <p class="tiny"><b>2.</b> Then enter the transaction ID from your receipt. Your access is extended as soon as the payment is checked (usually within a few hours).</p>
-      <form class="form" data-form="payment">
-        <div class="grid3">
-          <label>Months<select name="months">${months.map((m) => `<option value="${m}">${m} month${m > 1 ? "s" : ""} · ${rs(s.price_pkr * m)}</option>`).join("")}</select></label>
-          <label>Transaction ID / reference<input name="reference" required minlength="3" maxlength="80" placeholder="e.g. 0123456789" /></label>
-          <label>Paid on<input name="paid_on" type="date" value="${today}" max="${today}" /></label>
-        </div>
-        <label>Sender name (as on the bank receipt)<input name="payer_name" maxlength="120" value="${esc((state.profile && state.profile.full_name) || "")}" /></label>
-        <div class="row"><span class="spacer"></span><button class="btn primary" type="submit">I have paid · send for approval</button></div>
-      </form>
-      ${mine ? `<div class="pay-mine"><span class="tiny muted">Your payments</span>${mine}</div>` : ""}
     </div>`;
-}
-async function renderLockedPay() {
+  return `<p class="tiny muted">Online card payment is opening soon. Your data is safe. For help, email <a href="mailto:FollowFKsupport@gmail.com">FollowFKsupport@gmail.com</a>.</p>`;
+}async function renderLockedPay() {
   const box = $("#lockedPay");
   if (!box) return;
   box.innerHTML = `<div class="empty">Loading payment details…</div>`;
@@ -954,10 +917,6 @@ function viewAdmin() {
         </div>
       </form>
     </div>
-    <div class="card">
-      <div class="card-h">${ico("check", 16)}<h3>Payments (bank transfer)</h3><span class="spacer"></span><span class="tiny muted">Check your bank app, then Approve: the user gets the months they paid for</span></div>
-      <div id="adminPayReqs"><div class="empty">Loading…</div></div>
-    </div>
     <form class="card" data-form="paddleConfig">
       <div class="card-h">${ico("check", 16)}<h3>Card payments (Paddle)</h3><span class="spacer"></span><span class="badge ${billing.billingOn(c) ? "good" : "average"}">${billing.billingOn(c) ? "ON" : "OFF"}</span></div>
       <div class="card-b form">
@@ -971,10 +930,6 @@ function viewAdmin() {
         <div class="row"><span class="tiny muted">The webhook secret is set on the server, not here.</span><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>
       </div>
     </form>
-    <form class="card" data-form="paySettings" id="adminPayForm">
-      <div class="card-h">${ico("settings", 16)}<h3>Your bank details (shown to users when they pay)</h3></div>
-      <div class="card-b form"><div class="empty">Loading…</div></div>
-    </form>
     <div class="card">
       <div class="card-h">${ico("users", 16)}<h3>Users</h3><span class="spacer"></span><span class="tiny muted">You see accounts and usage — never their clients or notes.</span></div>
       <div id="adminUsers"><div class="empty">Loading users…</div></div>
@@ -984,50 +939,7 @@ function viewAdmin() {
       <div id="adminDevices"><div class="empty">Loading…</div></div>
     </div>`;
 }
-async function loadAdminPay() {
-  try {
-    const [s, reqs] = await Promise.all([db.getPaySettings(), db.adminListPayRequests()]);
-    const f = $("#adminPayForm .card-b");
-    if (f) f.innerHTML = `
-      <div class="grid2">
-        <label>Bank name<input name="bank_name" value="${esc(s.bank_name || "")}" placeholder="e.g. Meezan Bank" /></label>
-        <label>Account title<input name="account_title" value="${esc(s.account_title || "")}" /></label>
-        <label>Account number<input name="account_number" value="${esc(s.account_number || "")}" /></label>
-        <label>IBAN<input name="iban" value="${esc(s.iban || "")}" placeholder="PK.." /></label>
-        <label>Price per month (Rs)<input name="price_pkr" type="number" min="0" value="${esc(s.price_pkr ?? 2000)}" /></label>
-        <label>Bank payment<select name="enabled"><option value="1" ${s.enabled !== false ? "selected" : ""}>Open (users can pay)</option><option value="0" ${s.enabled === false ? "selected" : ""}>Closed</option></select></label>
-      </div>
-      <label>Note for users (optional)<input name="note" value="${esc(s.note || "")}" placeholder="e.g. WhatsApp the receipt to 03xx-xxxxxxx for faster approval" /></label>
-      <div class="row"><span class="tiny muted">Users only see this after they log in.</span><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>`;
-    const box = $("#adminPayReqs");
-    if (!box) return;
-    const pending = reqs.filter((r) => r.status === "pending");
-    box.innerHTML = reqs.length ? `
-      <div class="table-wrap"><table>
-        <thead><tr><th>User</th><th>Amount</th><th>Transaction ID</th><th class="hide-sm">Sender · date</th><th>Status</th><th></th></tr></thead>
-        <tbody>${reqs.slice(0, 60).map((r) => {
-          const [cls, label] = PAY_STATUS[r.status] || ["", r.status];
-          return `<tr>
-            <td><strong>${esc(r.full_name || "—")}</strong><div class="tiny muted">${esc(r.email)}</div></td>
-            <td>${rs(r.amount)}<div class="tiny muted">${r.months} month${r.months > 1 ? "s" : ""}</div></td>
-            <td><b>${esc(r.reference)}</b><div class="tiny muted">${esc(prettyDateTime(r.created_at, state.tz))}</div></td>
-            <td class="hide-sm tiny">${esc(r.payer_name || "—")}${r.paid_on ? " · " + esc(r.paid_on) : ""}</td>
-            <td><span class="badge ${cls}">${label}</span></td>
-            <td>${r.status === "pending" ? `<div class="row" style="flex-wrap:nowrap">
-              <button class="btn sm primary" data-action="pay-approve" data-id="${r.id}" data-who="${esc(r.email)}" data-amount="${r.amount}" data-months="${r.months}">Approve</button>
-              <button class="btn sm danger" data-action="pay-reject" data-id="${r.id}">Reject</button></div>` : `<span class="tiny muted">${r.reviewed_at ? esc(prettyDateTime(r.reviewed_at, state.tz)) : ""}</span>`}</td>
-          </tr>`;
-        }).join("")}</tbody>
-      </table></div>` : `<div class="empty">No payments yet.</div>`;
-    const nav = $("#navAdmin");
-    if (nav) nav.dataset.count = pending.length || "";
-  } catch (e) {
-    const box = $("#adminPayReqs");
-    if (box) box.innerHTML = `<div class="empty">Could not load payments: ${esc(e.message)}</div>`;
-  }
-}
 async function loadAdmin() {
-  loadAdminPay();
   const box = $("#adminUsers");
   db.adminListDevices().then((devs) => {
     const el = $("#adminDevices");
@@ -1347,13 +1259,6 @@ const FORM_HANDLERS = {
     if (n) state.jobs = await db.listJobs(state.user.id);
     render();
   },
-  async payment(fd, form) {
-    const r = await db.submitPayment({ months: parseInt(fd.months, 10) || 1, reference: (fd.reference || "").trim(), payer_name: (fd.payer_name || "").trim(), paid_on: fd.paid_on || null });
-    toast(`Sent for approval: ${rs(r.amount)}. Your access is extended as soon as the payment is checked.`);
-    await loadPay();
-    const box = form.closest("#settingsPay, #lockedPay");
-    if (box) box.innerHTML = payBoxHtml();
-  },
   async paddleConfig(fd) {
     state.appConfig = await db.adminSetConfig({
       paddle_client_token: (fd.paddle_client_token || "").trim(), paddle_price_id: (fd.paddle_price_id || "").trim(),
@@ -1362,15 +1267,6 @@ const FORM_HANDLERS = {
     });
     toast(billing.billingOn(state.appConfig) ? "Card payment is ON" : "Saved (card payment is off until token + price ID are filled and it is switched on)");
     render();
-  },
-  async paySettings(fd) {
-    await db.adminSetPaySettings({
-      bank_name: fd.bank_name || "", account_title: fd.account_title || "", account_number: fd.account_number || "",
-      iban: (fd.iban || "").replace(/\s+/g, "").toUpperCase(), note: fd.note || "",
-      price_pkr: Math.max(0, parseInt(fd.price_pkr, 10) || 0), enabled: fd.enabled === "1",
-    });
-    toast("Bank details saved");
-    loadAdminPay();
   },
   async adminConfig(fd) {
     const int = (v) => Math.max(0, parseInt(v, 10) || 0);
@@ -1648,19 +1544,6 @@ const ACTIONS = {
     await db.deleteDevice(state.user.id, el.dataset.id);
     state.devices = state.devices.filter((d) => d.device_id !== el.dataset.id);
     render();
-  },
-  async "pay-approve"(el) {
-    if (!confirm(`Approve ${rs(el.dataset.amount)} from ${el.dataset.who}?\n\nOnly approve after you see this money in your bank account. Their access is extended by ${el.dataset.months} month(s).`)) return;
-    await db.adminReviewPayment(+el.dataset.id, true);
-    toast("Payment approved · access extended");
-    loadAdmin();
-  },
-  async "pay-reject"(el) {
-    const note = prompt("Reason (the user sees this):", "Payment not received. Please check the transaction ID.");
-    if (note === null) return;
-    await db.adminReviewPayment(+el.dataset.id, false, note);
-    toast("Payment marked as not approved");
-    loadAdminPay();
   },
   async "pay-card"(el) {
     el.disabled = true;
