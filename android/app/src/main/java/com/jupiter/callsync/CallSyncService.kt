@@ -51,6 +51,14 @@ class CallSyncService : Service() {
         const val NOTIF_ID = 4401
         const val ACTION_SCAN = "com.jupiter.callsync.SCAN"
         const val ACTION_TOGGLE_REC = "com.jupiter.callsync.TOGGLE_REC"
+        const val ACTION_CALL_SAVE = "com.jupiter.callsync.CALL_SAVE"
+        const val ACTION_CALL_SKIP = "com.jupiter.callsync.CALL_SKIP"
+        const val ACTION_FILE_SAVE = "com.jupiter.callsync.FILE_SAVE"
+        const val ACTION_FILE_SKIP = "com.jupiter.callsync.FILE_SKIP"
+        const val CH_ASK = "followfk_ask"
+        const val ASK_ID = 4410
+        const val EXTRA_START = "start"
+        const val EXTRA_KEY = "key"
         const val BROADCAST = "com.jupiter.callsync.STATUS"
 
         @Volatile var running = false
@@ -64,6 +72,8 @@ class CallSyncService : Service() {
             DeviceHelper.missingPermissions(ctx).isNotEmpty() -> "Recorder setup adhoora hai: yahan dabayein" to false
             !Store.autoSync(ctx) -> "Auto upload band hai: yahan dabayein" to false
             Store.queue(ctx).isNotEmpty() -> "Recorder ON · ${Store.queue(ctx).size} recording upload baqi" to true
+            Store.askMode(ctx) && Store.pending(ctx).isNotEmpty() -> "${Store.pending(ctx).size} call: Save ya Personal chunein (notification)" to true
+            Store.askMode(ctx) -> "Recorder ON · har call par poochega: Save / Personal" to true
             else -> "Call recorder ON · har call khud CRM mein" to true
         }
 
@@ -103,6 +113,8 @@ class CallSyncService : Service() {
         when (intent?.action) {
             ACTION_SCAN -> scope.launch { cycle(heartbeat = true) }
             ACTION_TOGGLE_REC -> if (manualRecording) stopMic(manual = true) else startMic(manual = true)
+            ACTION_CALL_SAVE, ACTION_CALL_SKIP -> answerCall(intent.getLongExtra(EXTRA_START, 0L), intent.action == ACTION_CALL_SAVE)
+            ACTION_FILE_SAVE, ACTION_FILE_SKIP -> answerFile(intent.getStringExtra(EXTRA_KEY) ?: "", intent.action == ACTION_FILE_SAVE)
         }
         return START_STICKY
     }
@@ -132,10 +144,12 @@ class CallSyncService : Service() {
             status(when {
                 left > 0 -> "$left recording upload ke liye baqi (internet aate hi jayegi)"
                 sent > 0 -> "$sent recording cloud par bhej di"
+                Store.askMode(this) -> "Tayyar: call aate hi poochega: Save to CRM / Personal"
                 else -> "Tayyar: har call ki recording khud CRM mein jayegi"
             })
             if (heartbeat || sent > 0) beat()
             remindDue()
+            askPending()
         } catch (_: Exception) {
         } finally {
             if (wl.isHeld) try { wl.release() } catch (_: Exception) {}
@@ -195,11 +209,15 @@ class CallSyncService : Service() {
     private fun onCallState(state: Int) {
         if (state == TelephonyManager.CALL_STATE_OFFHOOK && lastState != TelephonyManager.CALL_STATE_OFFHOOK) {
             callStart = System.currentTimeMillis()
-            if (Store.micFallback(this) && !serviceOff && !manualRecording) startMic(manual = false)
+            if (Store.askMode(this)) { if (!serviceOff && Store.autoSync(this)) askDuringCall(callStart) }
+            else if (Store.micFallback(this) && !serviceOff && !manualRecording) startMic(manual = false)
         }
         if (state == TelephonyManager.CALL_STATE_IDLE && lastState == TelephonyManager.CALL_STATE_OFFHOOK) {
             val started = callStart
             val talked = (System.currentTimeMillis() - started) / 1000L
+            Store.endCall(this, started, System.currentTimeMillis())
+            // unanswered: the question moves to the recording itself once it is found
+            getSystemService(NotificationManager::class.java).cancel(ASK_ID)
             val own = if (!manualRecording) stopMicKeep() else null
             scope.launch {
                 delay(8_000L)
@@ -220,6 +238,8 @@ class CallSyncService : Service() {
             else queueOwn(own.first, own.second, started)
             return
         }
+        val choice = Store.decisions(this).firstOrNull { it.start == started }
+        if (Store.askMode(this) && choice?.save != true) return // personal / not chosen: no warning
         if (!nativeFound && talked >= 20 && Store.autoSync(this) && !serviceOff) {
             Store.setLong(this, "missed_count", Store.long(this, "missed_count") + 1)
             Store.log(this, "Call (${talked}s) ki recording nahi mili")
@@ -234,6 +254,91 @@ class CallSyncService : Service() {
         Store.enqueue(this, Store.Item("own_${f.name}_${f.length()}", f.absolutePath, f.name, f.length(), started + dur * 1000L,
             dur, "mic", nh, ph, 0, 0, "", true))
         scope.launch { cycle(heartbeat = false) }
+    }
+
+    // ------------------------------------------------------------------ ask: Save or Personal
+    private fun pi(action: String, code: Int, fill: (Intent) -> Unit): PendingIntent {
+        val i = Intent(this, CallSyncService::class.java).setAction(action)
+        fill(i)
+        return PendingIntent.getService(this, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    /** Pops up on top of the call screen: Save to CRM / Personal. */
+    private fun askDuringCall(start: Long) {
+        val code = (start / 1000L % 100_000L).toInt()
+        val n = NotificationCompat.Builder(this, CH_ASK)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("Ye call CRM mein save karein?")
+            .setContentText("Save: recording se notes aur follow-up banenge. Personal: kuch upload nahi hoga.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Save: recording se notes aur follow-up banenge.\nPersonal: kuch upload nahi hoga."))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setOngoing(true).setAutoCancel(false)
+            .addAction(android.R.drawable.ic_btn_speak_now, "Save to CRM", pi(ACTION_CALL_SAVE, 20_000 + code) { it.putExtra(EXTRA_START, start) })
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Personal", pi(ACTION_CALL_SKIP, 30_000 + code) { it.putExtra(EXTRA_START, start) })
+            .build()
+        try { getSystemService(NotificationManager::class.java).notify(ASK_ID, n) } catch (_: Exception) {}
+    }
+
+    private fun answerCall(start: Long, save: Boolean) {
+        if (start <= 0L) return
+        Store.decide(this, start, save)
+        val nm = getSystemService(NotificationManager::class.java)
+        val live = lastState == TelephonyManager.CALL_STATE_OFFHOOK && callStart == start
+        if (save) {
+            Store.log(this, "Call: Save to CRM")
+            // no phone recorder on this phone: record with the mic from now on
+            if (live && Store.micFallback(this) && !manualRecording && micRec == null) startMic(manual = false)
+            if (live) nm.notify(ASK_ID, NotificationCompat.Builder(this, CH_ASK)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Save ho jayegi ✓").setContentText("Call khatam hote hi recording CRM mein jayegi.")
+                .setPriority(NotificationCompat.PRIORITY_LOW).setTimeoutAfter(8_000L).setAutoCancel(true).build())
+            else nm.cancel(ASK_ID)
+        } else {
+            Store.log(this, "Call: Personal (upload nahi hogi)")
+            if (live && micRec != null && !manualRecording) stopMic(manual = false, discard = true)
+            nm.cancel(ASK_ID)
+        }
+        // a recording of this call may already be waiting
+        Store.pending(this).filter { Store.decisionFor(this, it.modified, it.durationSec)?.start == start }.forEach {
+            Store.answerPending(this, it.key, save); nm.cancel(fileNotifId(it.key))
+        }
+        scope.launch { cycle(heartbeat = false) }
+    }
+
+    private fun fileNotifId(key: String) = 6000 + Math.abs(key.hashCode() % 3000)
+
+    /** One notification per recording that still needs Save / Personal. */
+    private fun askPending() {
+        Store.dropOldPending(this)
+        val nm = getSystemService(NotificationManager::class.java)
+        for (it in Store.pending(this)) {
+            if (Store.isSeen(this, "ask:${it.key}")) continue
+            Store.markSeen(this, "ask:${it.key}")
+            val id = fileNotifId(it.key)
+            val who = listOf(it.nameHint, it.phoneHint).filter { s -> s.isNotBlank() }.joinToString(" · ").ifBlank { "Call" }
+            val mins = if (it.durationSec >= 60) "${it.durationSec / 60} min" else "${it.durationSec} sec"
+            val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(it.modified))
+            val n = NotificationCompat.Builder(this, CH_ASK)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("$who ($mins, $time)")
+                .setContentText("Is call ke notes CRM mein banayein?")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .addAction(android.R.drawable.ic_btn_speak_now, "Save to CRM", pi(ACTION_FILE_SAVE, id) { i -> i.putExtra(EXTRA_KEY, it.key) })
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Personal", pi(ACTION_FILE_SKIP, id + 3000) { i -> i.putExtra(EXTRA_KEY, it.key) })
+                .build()
+            try { nm.notify(id, n) } catch (_: Exception) {}
+        }
+    }
+
+    private fun answerFile(key: String, save: Boolean) {
+        if (key.isBlank()) return
+        getSystemService(NotificationManager::class.java).cancel(fileNotifId(key))
+        val it = Store.answerPending(this, key, save) ?: return
+        Store.log(this, (if (save) "Save to CRM: " else "Personal, upload nahi ki: ") + it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } })
+        if (save) scope.launch { cycle(heartbeat = false) }
+        sendBroadcast(Intent(BROADCAST).setPackage(packageName))
     }
 
     // ------------------------------------------------------------------ own mic recording
@@ -301,6 +406,7 @@ class CallSyncService : Service() {
         nm.createNotificationChannel(NotificationChannel(CH_STATUS, "FollowFK status", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_ALERT, "FollowFK alerts", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_REMIND, "Follow-up reminders", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_ASK, "Call: save or personal", NotificationManager.IMPORTANCE_HIGH))
     }
 
     private fun goForeground(text: String, mic: Boolean = false) {

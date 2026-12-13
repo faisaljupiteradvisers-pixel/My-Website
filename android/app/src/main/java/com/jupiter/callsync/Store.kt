@@ -115,6 +115,71 @@ object Store {
     }
     @Synchronized fun remove(ctx: Context, key: String) = saveQueue(ctx, queue(ctx).filter { it.key != key })
 
+    // ---------- "ask me" mode: nothing is uploaded until the user says Save ----------
+    fun askMode(ctx: Context) = sp(ctx).getBoolean("ask_mode", true)
+    fun setAskMode(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("ask_mode", on).apply()
+
+    /** The user's choice for one call: start..end (end = 0 while the call is on). */
+    data class Decision(val start: Long, val end: Long, val save: Boolean)
+
+    @Synchronized fun decisions(ctx: Context): MutableList<Decision> {
+        val a = try { JSONArray(sp(ctx).getString("decisions", "[]")) } catch (_: Exception) { JSONArray() }
+        return (0 until a.length()).map { a.getJSONObject(it).let { o -> Decision(o.optLong("s"), o.optLong("e"), o.optBoolean("y")) } }.toMutableList()
+    }
+    @Synchronized private fun saveDecisions(ctx: Context, list: List<Decision>) {
+        val a = JSONArray()
+        list.filter { System.currentTimeMillis() - it.start < 3 * 86_400_000L }.takeLast(60)
+            .forEach { a.put(JSONObject().put("s", it.start).put("e", it.end).put("y", it.save)) }
+        sp(ctx).edit().putString("decisions", a.toString()).apply()
+    }
+    /** Remembers Save / Personal for the call that started at [start]. */
+    @Synchronized fun decide(ctx: Context, start: Long, save: Boolean) {
+        val l = decisions(ctx).filter { it.start != start }.toMutableList()
+        val old = decisions(ctx).firstOrNull { it.start == start }
+        l.add(Decision(start, old?.end ?: 0L, save)); saveDecisions(ctx, l)
+    }
+    @Synchronized fun endCall(ctx: Context, start: Long, end: Long) {
+        saveDecisions(ctx, decisions(ctx).map { if (it.start == start) it.copy(end = end) else it })
+    }
+    /** The decision for a recording file that was finished at [modified] (null = not asked / no answer). */
+    fun decisionFor(ctx: Context, modified: Long, durSec: Int): Decision? {
+        val begin = modified - durSec * 1000L
+        return decisions(ctx).lastOrNull { d ->
+            val end = if (d.end == 0L) System.currentTimeMillis() else d.end
+            // the file overlaps the call (recorders save at the start or at the end of the call)
+            modified >= d.start - 60_000L && begin <= end + 120_000L && modified <= end + 15 * 60_000L
+        }
+    }
+
+    // recordings waiting for the user's answer
+    @Synchronized fun pending(ctx: Context): MutableList<Item> {
+        val a = try { JSONArray(sp(ctx).getString("pending", "[]")) } catch (_: Exception) { JSONArray() }
+        return (0 until a.length()).map { Item.from(a.getJSONObject(it)) }.toMutableList()
+    }
+    @Synchronized private fun savePending(ctx: Context, items: List<Item>) {
+        val a = JSONArray()
+        items.forEach { a.put(it.json()) }
+        sp(ctx).edit().putString("pending", a.toString()).apply()
+    }
+    @Synchronized fun addPending(ctx: Context, item: Item) {
+        val p = pending(ctx)
+        if (p.none { it.key == item.key }) { p.add(item); savePending(ctx, p) }
+        markSeen(ctx, item.key)
+    }
+    /** Save → goes to the upload queue; Skip → forgotten (the file stays on the phone). */
+    @Synchronized fun answerPending(ctx: Context, key: String, save: Boolean): Item? {
+        val p = pending(ctx)
+        val it = p.firstOrNull { it.key == key } ?: return null
+        savePending(ctx, p.filter { x -> x.key != key })
+        if (save) enqueue(ctx, it) else if (it.deleteAfter) java.io.File(it.path).delete()
+        return it
+    }
+    @Synchronized fun dropOldPending(ctx: Context) {
+        val now = System.currentTimeMillis()
+        val (old, keep) = pending(ctx).partition { now - it.modified > 3 * 86_400_000L }
+        if (old.isNotEmpty()) { old.forEach { if (it.deleteAfter) java.io.File(it.path).delete() }; savePending(ctx, keep) }
+    }
+
     // ---------- activity log ----------
     fun log(ctx: Context, msg: String) {
         val time = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date())

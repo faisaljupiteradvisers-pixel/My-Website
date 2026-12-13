@@ -33,7 +33,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.followfk.workers.dev"
@@ -54,7 +54,8 @@ CALL_APPS = {
     "zoom": "Zoom", "teams": "Teams", "telegram": "Telegram", "skype": "Skype", "signal": "Signal",
     "viber": "Viber", "discord": "Discord",
 }
-BROWSERS = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe")
+BROWSERS = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "msedgewebview2.exe")
+CALL_WORDS = ("voice call", "video call", "audio call", "whatsapp call", "calling", "ringing")
 IGNORE = ("followfk", "python", "audiodg", "speechruntime", "sihost", "searchhost", "textinputhost", "obs64", "soundrec")
 
 
@@ -202,7 +203,148 @@ cloud = Cloud()
 
 
 # ----------------------------------------------------------------------------- call detection
+class _GUID(ctypes.Structure):
+    _fields_ = [("d1", ctypes.c_uint32), ("d2", ctypes.c_uint16), ("d3", ctypes.c_uint16), ("d4", ctypes.c_ubyte * 8)]
+
+    @classmethod
+    def of(cls, s: str) -> "_GUID":
+        u = uuid.UUID(s)
+        g = cls(); g.d1, g.d2, g.d3 = u.fields[0], u.fields[1], u.fields[2]
+        for i, b in enumerate(u.bytes[8:]):
+            g.d4[i] = b
+        return g
+
+
+_CLSID_ENUM = _GUID.of("BCDE0395-E52F-467C-8E3D-C4579291692E")
+_IID_ENUM = _GUID.of("A95664D2-9614-4F35-A746-DE8DB63617E6")
+_IID_MGR2 = _GUID.of("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
+_IID_CTL2 = _GUID.of("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+_com_ready = threading.local()
+
+
+def _vcall(obj, index: int, *args) -> int:
+    """Calls method #index of a COM object's vtable; every argument is passed as a pointer-sized value.
+    Returns the raw HRESULT (0 = OK)."""
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    conv = []
+    for a in args:
+        if isinstance(a, int):
+            conv.append(ctypes.c_void_p(a))
+        elif isinstance(a, ctypes.c_void_p):
+            conv.append(a)
+        else:  # byref(...) / pointer
+            conv.append(ctypes.cast(a, ctypes.c_void_p))
+    fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *([ctypes.c_void_p] * len(conv)))(vtbl[index])
+    return fn(obj, *conv)
+
+
+def _release(obj):
+    if obj:
+        try:
+            _vcall(obj, 2)
+        except Exception:
+            pass
+
+
+def _exe_of(pid: int) -> str:
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(520); n = ctypes.c_ulong(520)
+        return buf.value.rsplit("\\", 1)[-1].lower() if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def apps_recording_now() -> list[str]:
+    """Exe names of programs that have an ACTIVE microphone session right now (Windows Core Audio).
+    Works on every Windows 10/11 build, unlike the privacy registry."""
+    ole = ctypes.windll.ole32
+    if not getattr(_com_ready, "ok", False):
+        ole.CoInitializeEx(None, 0)
+        _com_ready.ok = True
+    names: list[str] = []
+    me = os.getpid()
+    en = ctypes.c_void_p()
+    if ole.CoCreateInstance(ctypes.byref(_CLSID_ENUM), None, 23, ctypes.byref(_IID_ENUM), ctypes.byref(en)) != 0:
+        return names
+    coll = ctypes.c_void_p()
+    try:
+        # EnumAudioEndpoints(eCapture=1, DEVICE_STATE_ACTIVE=1)
+        if _vcall(en, 3, 1, 1, ctypes.byref(coll)) != 0:
+            return names
+        cnt = ctypes.c_uint()
+        _vcall(coll, 3, ctypes.byref(cnt))
+        for i in range(cnt.value):
+            dev = ctypes.c_void_p(); mgr = ctypes.c_void_p(); senum = ctypes.c_void_p()
+            try:
+                _vcall(coll, 4, i, ctypes.byref(dev))
+                _vcall(dev, 3, ctypes.byref(_IID_MGR2), 23, 0, ctypes.byref(mgr))
+                _vcall(mgr, 5, ctypes.byref(senum))
+                n = ctypes.c_int()
+                _vcall(senum, 3, ctypes.byref(n))
+                for j in range(n.value):
+                    ctl = ctypes.c_void_p(); ctl2 = ctypes.c_void_p()
+                    try:
+                        _vcall(senum, 4, j, ctypes.byref(ctl))
+                        st = ctypes.c_int()
+                        _vcall(ctl, 3, ctypes.byref(st))
+                        if st.value != 1:  # AudioSessionStateActive
+                            continue
+                        if _vcall(ctl, 0, ctypes.byref(_IID_CTL2), ctypes.byref(ctl2)) != 0:
+                            continue
+                        pid = ctypes.c_ulong()
+                        _vcall(ctl2, 14, ctypes.byref(pid))
+                        if pid.value and pid.value != me:
+                            exe = _exe_of(pid.value)
+                            if exe and exe not in names:
+                                names.append(exe)
+                    except Exception:
+                        pass
+                    finally:
+                        _release(ctl2); _release(ctl)
+            except Exception:
+                pass
+            finally:
+                _release(senum); _release(mgr); _release(dev)
+    finally:
+        _release(coll); _release(en)
+    return names
+
+
+def _label_for_exe(exe: str, include_browsers: bool) -> str | None:
+    if any(x in exe for x in IGNORE):
+        return None
+    for k, v in CALL_APPS.items():
+        if k in exe:
+            return v
+    if exe == "msedgewebview2.exe":  # new WhatsApp Desktop runs its calls inside WebView2
+        return "WhatsApp" if call_window_title() or _whatsapp_running() else None
+    if include_browsers and exe in BROWSERS:
+        return "Browser call (WhatsApp Web)"
+    return None
+
+
+def _whatsapp_running() -> bool:
+    return any("whatsapp" in t.lower() for t in _window_titles())
+
+
 def call_app_using_mic(include_browsers: bool) -> str | None:
+    # 1) Core Audio: which programs are capturing from a microphone right now
+    try:
+        for exe in apps_recording_now():
+            label = _label_for_exe(exe, include_browsers)
+            if label:
+                return label
+    except Exception as e:
+        log("core audio check: " + repr(e))
+    # 2) Windows privacy registry (older builds), 3) call window title
+    return _call_app_registry(include_browsers)
+
+
+def _call_app_registry(include_browsers: bool) -> str | None:
     """Windows records which app is using the microphone right now (LastUsedTimeStop = 0)."""
     base = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
     browser = None
@@ -244,13 +386,18 @@ def call_app_using_mic(include_browsers: bool) -> str | None:
                                 return label
     except OSError:
         pass
-    return browser if include_browsers else None
+    if browser and include_browsers:
+        return browser
+    # Fallback: a visible call window (WhatsApp Desktop "Voice call" etc.) while the mic is in use
+    t = call_window_title()
+    if t:
+        return "WhatsApp" if "whatsapp" in t.lower() or not any(w in t.lower() for w in ("zoom", "teams", "meet")) else t
+    return None
 
 
-def whatsapp_window_name() -> str:
-    """WhatsApp's call window title is usually the contact's name."""
+def _window_titles() -> list[str]:
     user32 = ctypes.windll.user32
-    found: list[str] = []
+    out: list[str] = []
     proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def cb(hwnd, _):
@@ -259,16 +406,33 @@ def whatsapp_window_name() -> str:
             if n:
                 buf = ctypes.create_unicode_buffer(n + 1)
                 user32.GetWindowTextW(hwnd, buf, n + 1)
-                t = buf.value.strip()
-                low = t.lower()
-                if any(k in low for k in ("voice call", "video call", "audio call", "calling")) and "followfk" not in low:
-                    found.append(t)
+                out.append(buf.value.strip())
         return True
 
     try:
         user32.EnumWindows(proto(cb), 0)
     except Exception:
         pass
+    return out
+
+
+def call_window_title() -> str:
+    """A visible window whose title says it is a call (not our own window)."""
+    for t in _window_titles():
+        low = t.lower()
+        if "followfk" in low or "callscribe" in low:
+            continue
+        # browser tabs ("… video call tutorial - Google Chrome") are not calls; browsers are found via the mic
+        if any(b in low for b in ("google chrome", "microsoft edge", "mozilla firefox", "brave", "opera", "youtube")):
+            continue
+        if any(w in low for w in ("voice call", "video call", "audio call", "whatsapp call")):
+            return t
+    return ""
+
+
+def whatsapp_window_name() -> str:
+    """WhatsApp's call window title is usually the contact's name."""
+    found = [t for t in _window_titles() if any(k in t.lower() for k in ("voice call", "video call", "audio call", "calling")) and "followfk" not in t.lower()]
     for t in found:
         for sep in (" - ", " | ", " – "):
             t = t.split(sep)[0]

@@ -597,7 +597,7 @@ function viewApps() {
       <div class="card app-card">
         <div class="app-hero a1">${ico("smartphone", 26)}</div>
         <div class="card-b form">
-          <div><h3>Android phone — CallSync</h3><p class="tiny muted" style="margin:4px 0 0">SIM calls: every call your phone records is uploaded automatically, matched to the caller from your call log, and turned into notes &amp; follow-ups.${cfg.android_latest_name ? ` Latest version ${esc(cfg.android_latest_name)}.` : ""}</p></div>
+          <div><h3>Android phone — CallSync</h3><p class="tiny muted" style="margin:4px 0 0">SIM calls: when a call starts, a notification asks <strong>Save to CRM</strong> or <strong>Personal</strong>. Saved calls are matched to the caller from your call log and turned into notes &amp; follow-ups. Personal calls are never uploaded.${cfg.android_latest_name ? ` Latest version ${esc(cfg.android_latest_name)}.` : ""}</p></div>
           <a class="btn primary" href="${esc(apkUrl)}" download>${ico("download", 15)}Download Android app</a>
           <details><summary>How to install &amp; set up (2 minutes)</summary>
             <ol class="tiny steps-list">
@@ -605,7 +605,8 @@ function viewApps() {
               <li>Open the file → allow <em>Install unknown apps</em> for Chrome → <strong>Install</strong>. If Play Protect asks, tap <em>More details → Install anyway</em>.</li>
               <li>Open <strong>FollowFK CallSync</strong> and log in with this same email and password.</li>
               <li>Do every step in the app's <strong>Setup</strong> list. It is tailored to your phone brand and Android version: permissions, call recordings folder, battery, autostart, and the phone's own <strong>auto call recording</strong>.</li>
-              <li>Make one test call longer than 20 seconds. In about a minute it appears under <a href="#/calls">Calls</a> with notes.</li>
+              <li>Make one test call longer than 20 seconds and tap <strong>Save to CRM</strong> on the notification (during the call or after it). In about a minute it appears under <a href="#/calls">Calls</a> with notes.</li>
+              <li>Want every call saved without asking? In the app, switch off <em>Har call par poochein</em>.</li>
             </ol>
             <p class="tiny muted">Android 10 and newer do not let any app record calls by itself. CallSync uses your phone's built-in call recorder (Samsung, Xiaomi, Oppo, Realme, Vivo, Tecno, Infinix and most others have it), and warns you if a call ended without a recording.</p>
           </details>

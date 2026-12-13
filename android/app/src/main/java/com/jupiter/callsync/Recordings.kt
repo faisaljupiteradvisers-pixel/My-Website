@@ -44,11 +44,20 @@ object Recordings {
             val dur = durationSec(ctx, path)
             if (dur in 1..4) { Store.markSeen(ctx, key); return } // a ring / mistake, not a call
             val (nh, ph) = whoWasIt(ctx, name, modified, dur)
-            Store.enqueue(ctx, Store.Item(key, path, name, size, modified, dur, "file", nh, ph, 0, 0, "", false))
+            val item = Store.Item(key, path, name, size, modified, dur, "file", nh, ph, 0, 0, "", false)
             Store.setFlag(ctx, "native_seen")
             Store.setLong(ctx, "last_native_at", modified)
-            Store.log(ctx, "Recording mili: ${nh.ifBlank { ph.ifBlank { name } }}")
-            added++
+            val who = nh.ifBlank { ph.ifBlank { name } }
+            if (!Store.askMode(ctx)) {
+                Store.enqueue(ctx, item); Store.log(ctx, "Recording mili: $who"); added++
+            } else {
+                val d = Store.decisionFor(ctx, modified, dur)
+                when {
+                    d == null -> { Store.addPending(ctx, item); Store.log(ctx, "Recording mili, aapke jawab ka intezar: $who") }
+                    d.save -> { Store.enqueue(ctx, item); Store.log(ctx, "Recording mili (Save): $who"); added++ }
+                    else -> { Store.markSeen(ctx, key); Store.log(ctx, "Personal call, upload nahi ki: $who") }
+                }
+            }
         }
 
         if (DeviceHelper.hasAllFilesAccess()) {
