@@ -8,6 +8,7 @@ import {
 import { ico, hydrateIcons } from "./icons.js";
 import * as recorder from "./recorder.js";
 import { planSave, callRow as callLogRow } from "./ai-core.js";
+import * as billing from "./billing.js";
 
 const sb = db.sb;
 
@@ -143,8 +144,19 @@ async function loadPay() {
 const rs = (n) => "Rs " + Number(n || 0).toLocaleString("en-US");
 const PAY_STATUS = { pending: ["average", "Waiting for approval"], approved: ["good", "Approved"], rejected: ["hot", "Not approved"] };
 function payBoxHtml() {
+  const cfg = state.appConfig || {};
+  const card = billing.billingOn(cfg) ? `
+    <div class="pay-card">
+      <div class="pay-price"><b>${esc(billing.priceLabel(cfg))}</b></div>
+      <p class="tiny muted">Pay with any debit / credit card (international online payments must be ON in your bank app). Your access starts at once.</p>
+      <button class="btn primary" type="button" data-action="pay-card">${ico("check", 15)}Pay by card</button>
+      <p class="tiny muted">Secure checkout by Paddle.com, our reseller. Card details never reach FollowFK.</p>
+    </div>` : "";
   const s = pay.settings || {};
-  if (!s.enabled || !(s.account_number || s.iban)) return `<p class="tiny muted">To pay for FollowFK, please contact FollowFK support.</p>`;
+  if (!s.enabled || !(s.account_number || s.iban)) return card || `<p class="tiny muted">To pay for FollowFK, please contact FollowFK support.</p>`;
+  return card + (card ? `<p class="tiny muted" style="margin-top:6px">Or pay by bank transfer:</p>` : "") + bankBoxHtml(s);
+}
+function bankBoxHtml(s) {
   const accRow = (label, v) => v ? `<div class="pay-row"><span class="tiny muted">${label}</span><b>${esc(v)}</b><button class="btn sm ghost" type="button" data-action="copy-text" data-text="${esc(v)}">${ico("copy", 13)}</button></div>` : "";
   const months = [1, 2, 3, 6, 12];
   const today = new Date().toISOString().slice(0, 10);
@@ -946,6 +958,19 @@ function viewAdmin() {
       <div class="card-h">${ico("check", 16)}<h3>Payments (bank transfer)</h3><span class="spacer"></span><span class="tiny muted">Check your bank app, then Approve: the user gets the months they paid for</span></div>
       <div id="adminPayReqs"><div class="empty">Loading…</div></div>
     </div>
+    <form class="card" data-form="paddleConfig">
+      <div class="card-h">${ico("check", 16)}<h3>Card payments (Paddle)</h3><span class="spacer"></span><span class="badge ${billing.billingOn(c) ? "good" : "average"}">${billing.billingOn(c) ? "ON" : "OFF"}</span></div>
+      <div class="card-b form">
+        <div class="grid2">
+          <label>Client-side token (Paddle → Developer tools → Authentication)<input name="paddle_client_token" value="${esc(c.paddle_client_token || "")}" placeholder="live_… or test_…" /></label>
+          <label>Price ID (Paddle → Catalog → your product's price)<input name="paddle_price_id" value="${esc(c.paddle_price_id || "")}" placeholder="pri_…" /></label>
+          <label>Price shown to users (USD / month)<input name="price_usd" type="number" min="0" step="0.01" value="${esc(c.price_usd ?? 10)}" /></label>
+          <label>Mode<select name="paddle_env"><option value="sandbox" ${c.paddle_env !== "production" ? "selected" : ""}>Test (sandbox)</option><option value="production" ${c.paddle_env === "production" ? "selected" : ""}>Live (real cards)</option></select></label>
+        </div>
+        <label>Card payment<select name="billing_enabled"><option value="0" ${!c.billing_enabled ? "selected" : ""}>Off</option><option value="1" ${c.billing_enabled ? "selected" : ""}>On (users see "Pay by card")</option></select></label>
+        <div class="row"><span class="tiny muted">The webhook secret is set on the server, not here.</span><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>
+      </div>
+    </form>
     <form class="card" data-form="paySettings" id="adminPayForm">
       <div class="card-h">${ico("settings", 16)}<h3>Your bank details (shown to users when they pay)</h3></div>
       <div class="card-b form"><div class="empty">Loading…</div></div>
@@ -1329,6 +1354,15 @@ const FORM_HANDLERS = {
     const box = form.closest("#settingsPay, #lockedPay");
     if (box) box.innerHTML = payBoxHtml();
   },
+  async paddleConfig(fd) {
+    state.appConfig = await db.adminSetConfig({
+      paddle_client_token: (fd.paddle_client_token || "").trim(), paddle_price_id: (fd.paddle_price_id || "").trim(),
+      price_usd: Math.max(0, parseFloat(fd.price_usd) || 0), paddle_env: fd.paddle_env === "production" ? "production" : "sandbox",
+      billing_enabled: fd.billing_enabled === "1",
+    });
+    toast(billing.billingOn(state.appConfig) ? "Card payment is ON" : "Saved (card payment is off until token + price ID are filled and it is switched on)");
+    render();
+  },
   async paySettings(fd) {
     await db.adminSetPaySettings({
       bank_name: fd.bank_name || "", account_title: fd.account_title || "", account_number: fd.account_number || "",
@@ -1627,6 +1661,21 @@ const ACTIONS = {
     await db.adminReviewPayment(+el.dataset.id, false, note);
     toast("Payment marked as not approved");
     loadAdminPay();
+  },
+  async "pay-card"(el) {
+    el.disabled = true;
+    try {
+      const before = state.profile.expires_at;
+      await billing.openCheckout({
+        cfg: state.appConfig, user: state.user, profile: state.profile,
+        onPaid: async () => {
+          toast("Payment received · switching your access on…");
+          const p = await billing.waitForAccess(state.user.id, before);
+          if (p) { toast("Thank you! Your plan is active."); setTimeout(() => location.reload(), 1500); }
+          else toast("Payment received. Your access will switch on within a few minutes — refresh the page.");
+        },
+      });
+    } finally { el.disabled = false; }
   },
   async "copy-text"(el) {
     try { await navigator.clipboard.writeText(el.dataset.text); toast("Copied"); } catch (_) { toast(el.dataset.text); }
