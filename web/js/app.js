@@ -349,6 +349,16 @@ const TITLES = { dashboard: "Dashboard", followups: "Follow-ups", clients: "Clie
 window.addEventListener("hashchange", route);
 function route() {
   if (!state.user || $("#appView").hidden) return;
+  // a phone reminder opens ONE client: #/client/<id> (its follow-up, notes and WhatsApp button)
+  const one = location.hash.match(/^#\/client\/(\d+)/);
+  if (one) {
+    history.replaceState(null, "", "#/followups");
+    const open = (tries = 0) => {
+      if (state.clients.some((c) => String(c.id) === one[1])) openClient(one[1]);
+      else if (tries < 20) setTimeout(() => open(tries + 1), 500);
+    };
+    setTimeout(open, 0);
+  }
   let r = (location.hash.match(/^#\/(\w+)/) || [])[1] || "dashboard";
   if (!TITLES[r] || (r === "admin" && state.profile.role !== "admin")) r = "dashboard";
   state.route = r;

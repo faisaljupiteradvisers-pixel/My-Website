@@ -503,7 +503,7 @@ class CallSyncService : Service() {
             val text = listOf(c.phone, c.notes.take(160)).filter { it.isNotBlank() }.joinToString("\n")
             val nid = 5000 + (c.id % 4000).toInt()
             val open = PendingIntent.getActivity(this, nid, Intent(this, CrmActivity::class.java)
-                .putExtra(CrmActivity.EXTRA_URL, Cloud.WEB_APP + "/#/followups").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                .putExtra(CrmActivity.EXTRA_URL, Cloud.WEB_APP + "/#/client/${c.id}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val b = NotificationCompat.Builder(this, CH_REMIND)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
