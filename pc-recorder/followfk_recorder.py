@@ -33,7 +33,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -657,8 +657,15 @@ class Engine:
     def _watch(self):
         on, off = 0, 0
         last_cfg = 0.0
+        last_upd = time.time() - UPDATE_EVERY + 120   # first check 2 minutes after start
         while not self._stop.is_set():
             try:
+                if time.time() - last_upd > UPDATE_EVERY and not self.rec.active and not self.manual and not self.pending():
+                    last_upd = time.time()
+                    try:
+                        check_for_update()
+                    except Exception as e:
+                        log("update check: " + repr(e))
                 if time.time() - last_cfg > 600:
                     cfg = cloud.app_config()
                     self.service_on = cfg.get("service_enabled", True) is not False
@@ -776,6 +783,55 @@ class Engine:
                             load_state().get("last_upload"), self.last_error)
         except Exception as e:
             log("heartbeat: " + repr(e))
+
+
+# ----------------------------------------------------------------------------- self-update
+UPDATE_EVERY = 6 * 3600
+
+
+def _ver(v: str) -> tuple:
+    try:
+        return tuple(int(x) for x in v.strip().split("."))
+    except Exception:
+        return (0,)
+
+
+def check_for_update() -> bool:
+    """Downloads a newer recorder from the FollowFK website, swaps it in and restarts.
+    Only called while no call is being recorded. Returns False if nothing to do."""
+    base = WEB_APP.rstrip("/") + "/downloads/"
+    src = requests.get(base + "followfk_recorder.py", timeout=30)
+    src.raise_for_status()
+    text = src.content.decode("utf-8")
+    m = next((l for l in text.splitlines() if l.startswith('VERSION = "')), "")
+    latest = m.split('"')[1] if m else ""
+    if not latest or _ver(latest) <= _ver(VERSION):
+        return False
+    log(f"Updating {VERSION} -> {latest}")
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable)
+        r = requests.get(base + "FollowFK-Recorder.exe", timeout=300)
+        r.raise_for_status()
+        if len(r.content) < 5_000_000 or r.content[:2] != b"MZ":
+            raise RuntimeError("downloaded exe looks wrong")
+        new = exe.with_suffix(".new.exe"); old = exe.with_suffix(".old.exe")
+        new.write_bytes(r.content)
+        old.unlink(missing_ok=True)
+        exe.rename(old)            # a running exe can be renamed, not overwritten
+        new.rename(exe)
+        cmd = [str(exe), "--background", "--after-update"]
+    else:
+        if "def main():" not in text or "class Engine" not in text:
+            raise RuntimeError("downloaded script looks wrong")
+        me = Path(__file__).resolve()
+        tmp = me.with_suffix(".new.py")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, me)
+        cmd = [sys.executable.replace("python.exe", "pythonw.exe"), str(me), "--background", "--after-update"]
+    import subprocess
+    subprocess.Popen(cmd, creationflags=0x00000008 | 0x00000200, close_fds=True)  # DETACHED, new group
+    log("Restarting with the new version")
+    os._exit(0)
 
 
 # ----------------------------------------------------------------------------- Windows start-up
@@ -968,12 +1024,23 @@ class App:
 
 def main():
     background = "--background" in sys.argv
-    try:  # already running? show it instead
-        s = socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=1)
-        s.close()
+    # after a self-update the old copy may need a moment to exit
+    for _ in range(20 if "--after-update" in sys.argv else 1):
+        try:  # already running? show it instead
+            s = socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=1)
+            s.close()
+            if "--after-update" not in sys.argv:
+                return
+            time.sleep(1)
+        except OSError:
+            break
+    else:
         return
-    except OSError:
-        pass
+    if getattr(sys, "frozen", False):
+        try:
+            Path(sys.executable).with_suffix(".old.exe").unlink(missing_ok=True)
+        except Exception:
+            pass
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
