@@ -171,6 +171,11 @@ class CallSyncService : Service() {
         Store.setLong(this, "min_code", cfg.minCode.toLong())
         Store.setStr(this, "latest_name", cfg.latestName)
         Store.setStr(this, "apk_url", cfg.apkUrl)
+        // a new version is online: tell the user once per version (tap = opens FollowFK, which has the Update button)
+        if (cfg.apkUrl.isNotBlank() && cfg.latestCode > BuildConfig.VERSION_CODE && Store.long(this, "update_told") != cfg.latestCode.toLong()) {
+            Store.setLong(this, "update_told", cfg.latestCode.toLong())
+            alert("FollowFK update available (${cfg.latestName})", "Tap to open FollowFK, then press \"Update download\" and install.")
+        }
     }
 
     private fun beat() {
