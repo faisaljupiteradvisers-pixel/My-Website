@@ -88,7 +88,8 @@ async function processJob(job: Job) {
     const code = (e as { code?: string }).code || "net";
     const msg = `${code}: ${(e as Error).message}`.slice(0, 500);
     if (code === "quota" && job.attempts < 24) await setJob(job.id, { status: "queued", next_try_at: minutes(60), last_error: msg });
-    else if (code === "net" && job.attempts < 5) await setJob(job.id, { status: "queued", next_try_at: minutes(2 ** job.attempts), last_error: msg });
+    // Gemini busy / network: keep trying for about 4 hours (2, 4, 8, 16, then every 30 min)
+    else if (code === "net" && job.attempts < 12) await setJob(job.id, { status: "queued", next_try_at: minutes(Math.min(30, 2 ** job.attempts)), last_error: msg });
     else await setJob(job.id, { status: "failed", last_error: msg });
     return;
   }

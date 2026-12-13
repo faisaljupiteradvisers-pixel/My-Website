@@ -1605,6 +1605,23 @@ async function processAudio({ blob, seconds, mime, mode, when, ext }) {
       result = recorder.formatResult(await recorder.analyzeCall(blob, aiOptions(mode, client, typed)));
     } catch (e) { aiError = e; }
     setStep(1, aiError ? "fail" : "done"); setStep(2, "run");
+    if (aiError && (aiError.code === "net" || aiError.code === "quota")) {
+      // Gemini busy / limit / network: the cloud keeps trying by itself and writes the notes later
+      const hintName = (typed && typed.name) || (client && client.client_name) || "";
+      const hintPhone = (typed && typed.phone) || (client && client.phone) || "";
+      const { error } = await db.sb.from("call_jobs").insert({
+        owner_id: state.user.id, source: "web", device_id: "web", file_key: "web_" + path,
+        audio_path: path, file_name: path.split("/").pop(), mime: (mime || blob.type || "audio/webm").split(";")[0],
+        size_bytes: blob.size, duration_sec: Math.round(seconds), recorded_at: (when || new Date()).toISOString(),
+        mode: mode === "pc" ? "pc" : mode === "file" ? "file" : "mic", name_hint: hintName.slice(0, 80), phone_hint: hintPhone.slice(0, 30),
+      });
+      if (!error) {
+        setStep(2, "done");
+        rec.stage = "idle"; rec.client = null; rec.typed = null; renderRec();
+        toast((aiError.code === "quota" ? "Your Gemini limit is used up for now" : "Gemini is busy right now") + ". The call is saved: notes will appear under Calls by themselves in a few minutes.");
+        return;
+      }
+    }
     const call = await saveRecordedCall({ path, seconds, result, client, typed, mode, when });
     setStep(2, "done");
     if (result) recorder.deleteRecording(path); // notes are saved; free the storage space
