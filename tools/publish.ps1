@@ -44,5 +44,5 @@ git push -q -f $remote gh-pages
 $ghOk = $LASTEXITCODE -eq 0
 Set-Location $repo
 Remove-Item $gh -Recurse -Force
-"Published: $Message  (Cloudflare redeploys https://followfk.followfk.workers.dev in 1-2 minutes)"
+"Published: $Message  (main address: GitHub Pages, about 1 minute; old workers.dev forwards there)"
 if ($ghOk) { "Also on GitHub Pages: https://faisaljupiteradvisers-pixel.github.io/My-Website/" } else { "GitHub Pages push FAILED" }
