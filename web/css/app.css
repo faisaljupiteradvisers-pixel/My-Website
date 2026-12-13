@@ -706,3 +706,11 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 @media (max-width: 820px) {
   .rec-panel { max-height: calc(100vh - 74px - 24px); max-height: calc(100dvh - 74px - 24px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); }
 }
+/* live call strip (PC / phone recorder working in the background) */
+.live-strip { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 90; display: grid; gap: 6px; max-width: min(560px, calc(100vw - 24px)); animation: pop-in .25s ease; }
+.live-strip .ls-row { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 999px; background: var(--card, #fff); color: var(--ink, #1b1b1a); box-shadow: 0 8px 28px rgba(20, 20, 50, .18); border: 1px solid var(--line, #e7e6ef); font-size: 14px; }
+.live-strip .ls-dot { width: 10px; height: 10px; border-radius: 50%; background: #e5484d; box-shadow: 0 0 0 0 rgba(229, 72, 77, .6); animation: ls-pulse 1.4s infinite; flex: none; }
+.live-strip .ls-time { font-variant-numeric: tabular-nums; color: #e5484d; font-weight: 600; margin-left: auto; }
+.live-strip .ls-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--primary, #4f46e5); border-right-color: transparent; animation: spin .8s linear infinite; flex: none; }
+@keyframes ls-pulse { 70% { box-shadow: 0 0 0 10px rgba(229, 72, 77, 0); } 100% { box-shadow: 0 0 0 0 rgba(229, 72, 77, 0); } }
+@media (max-width: 720px) { .live-strip { top: auto; bottom: 76px; } }

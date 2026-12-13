@@ -234,6 +234,61 @@ setInterval(async () => {
   render();
 }, 60000);
 
+// =====================================================================
+// Live call strip: the PC / phone recorder works in the background and the CRM shows
+// "● Recording…" during the call, "AI notes…" after it, then opens the notes by itself.
+// =====================================================================
+const live = { jobs: new Map(), busy: false, timer: 0 };
+function liveSince(iso) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+async function livePoll() {
+  if (live.busy || document.visibilityState !== "visible" || !state.user || $("#appView").hidden) return;
+  live.busy = true;
+  try {
+    const uid = state.user.id;
+    const since = new Date(Date.now() - 3 * 3600e3).toISOString();
+    const [devs, jobs] = await Promise.all([
+      db.sb.from("devices").select("device_id,platform,label,setup,last_seen_at").eq("user_id", uid),
+      db.sb.from("call_jobs").select("id,status,name_hint,call_log_id,source,duration_sec").eq("owner_id", uid).gte("created_at", since).order("id", { ascending: false }).limit(10),
+    ]);
+    const lines = [];
+    for (const d of devs.data || []) {
+      const l = (d.setup || {}).live || {};
+      const fresh = l.at && Date.now() - new Date(l.at).getTime() < 3 * 3600e3;
+      if (!fresh) continue;
+      const who = l.who ? ` · ${esc(l.who)}` : "";
+      if (l.state === "recording") lines.push(`<span class="ls-dot"></span><b>Recording</b> ${esc(l.source || "call")}${who} <span class="ls-time" data-since="${esc(l.since || l.at)}">${liveSince(l.since || l.at)}</span>`);
+      else if (l.state === "uploading") lines.push(`<span class="ls-spin"></span>Call ended${who} · sending the recording…`);
+    }
+    let done = null;
+    for (const j of jobs.data || []) {
+      const before = live.jobs.get(j.id);
+      if (j.status === "queued" || j.status === "processing") {
+        lines.push(`<span class="ls-spin"></span><b>AI is writing the notes</b>${j.name_hint && !/^manual$/i.test(j.name_hint) ? ` · ${esc(j.name_hint)}` : ""}…`);
+      } else if (before && before !== j.status) {
+        if (j.status === "done" && j.call_log_id) done = j;
+        else if (j.status === "skipped") toast("That call had no real conversation, so it was not added.");
+        else if (j.status === "failed") toast("Notes could not be made for a call. See Calls → recorder jobs.", true);
+      }
+      live.jobs.set(j.id, j.status);
+    }
+    const el = $("#liveStrip");
+    el.innerHTML = lines.map((x) => `<div class="ls-row">${x}</div>`).join("");
+    el.hidden = !lines.length;
+    if (done) {
+      await loadAll(true);
+      render();
+      toast("Call notes are ready");
+      if (!state.drawer) openCall(done.call_log_id);
+    }
+  } catch (_) { /* offline: try again next time */ }
+  finally { live.busy = false; }
+}
+setInterval(livePoll, 4000);
+setInterval(() => document.querySelectorAll("#liveStrip .ls-time").forEach((t) => (t.textContent = liveSince(t.dataset.since))), 1000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") livePoll(); });
 function updateDueBadge() {
   const n = dueNowList().length;
   const el = $("#navDue");

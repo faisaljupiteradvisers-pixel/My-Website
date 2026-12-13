@@ -33,7 +33,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.followfk.workers.dev"
@@ -610,6 +610,9 @@ class Engine:
         self.last_error = ""
         self.manual = False
         self._stop = threading.Event()
+        self._wake = threading.Event()        # upload now (a call just ended)
+        self.live = {"state": "idle"}         # shown live in the CRM website
+        self._dev = None                      # cached mic / loopback check
 
     def start(self):
         threading.Thread(target=self._watch, daemon=True).start()
@@ -619,6 +622,11 @@ class Engine:
         self.status = s
         self.ui_update()
 
+    def _live(self, state: str, **extra):
+        """Tells the CRM website right away: recording / uploading / idle."""
+        self.live = {"state": state, "at": datetime.now(timezone.utc).isoformat(), **extra}
+        threading.Thread(target=self._beat, kwargs={"quick": True}, daemon=True).start()
+
     def toggle_manual(self):
         if self.rec.active:
             self.manual = False
@@ -627,16 +635,23 @@ class Engine:
             try:
                 self.manual = True
                 self.rec.start("Manual recording")
+                self._live("recording", source="Manual recording", since=datetime.now(timezone.utc).isoformat(), who="")
                 self._set("Recording (manual)… press Stop when the call ends")
             except Exception as e:
                 self.manual = False
                 self._set(f"Could not start recording: {e}")
 
     def _finish(self):
+        meta = None
         try:
-            self.rec.stop()
+            meta = self.rec.stop()
         except Exception as e:
             log("stop error: " + "".join(traceback.format_exception_only(type(e), e)))
+        if meta:
+            self._live("uploading", seconds=meta.get("seconds", 0), who=meta.get("name_hint", ""))
+            self._wake.set()
+        else:
+            self._live("idle", note="too short or silent: not saved")
         self._set("Waiting for a call…")
 
     def _watch(self):
@@ -665,6 +680,7 @@ class Engine:
                     if not self.rec.active and on >= 2:
                         try:
                             self.rec.start(src)
+                            self._live("recording", source=src, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
                             self._set(f"Recording {src} call…")
                         except Exception as e:
                             self.last_error = f"Recording could not start: {e}"
@@ -673,6 +689,8 @@ class Engine:
                         self._finish()
                     elif self.rec.active and not self.rec.name_hint:
                         self.rec.name_hint = whatsapp_window_name()
+                        if self.rec.name_hint:
+                            self._live("recording", source=self.rec.source, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
                 else:
                     on = 0
                     if self.rec.active:
@@ -700,7 +718,8 @@ class Engine:
             except Exception as e:
                 log("upload loop: " + repr(e))
             self.ui_update()
-            time.sleep(20)
+            self._wake.wait(20)
+            self._wake.clear()
 
     def _upload_one(self, meta_f: Path):
         meta = json.loads(meta_f.read_text(encoding="utf-8"))
@@ -723,7 +742,7 @@ class Engine:
             save_state(last_upload=time.time())
             self.last_error = ""
             log(f"Uploaded {audio.name}")
-            self._beat()
+            self._live("processing", file_key=f"pc_{device_id()[:8]}_{audio.name}", who=meta.get("name_hint", ""))
         except Cloud.Error as e:
             if e.code == 401:
                 self._set("Please log in again"); return
@@ -740,17 +759,20 @@ class Engine:
         self.last_error = err[:200]
         log(f"Upload failed (will retry): {err}")
 
-    def _beat(self):
+    def _beat(self, quick: bool = False):
         try:
-            p = pyaudio.PyAudio()
-            try:
-                w = p.get_host_api_info_by_type(pyaudio.paWASAPI)
-                has_mic = w["defaultInputDevice"] >= 0
-                has_loop = any(p.get_device_info_by_index(i).get("isLoopbackDevice") for i in range(p.get_device_count()))
-            finally:
-                p.terminate()
+            if self._dev is None or (not quick and not self.rec.active):
+                p = pyaudio.PyAudio()
+                try:
+                    w = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+                    self._dev = (w["defaultInputDevice"] >= 0,
+                                 any(p.get_device_info_by_index(i).get("isLoopbackDevice") for i in range(p.get_device_count())))
+                finally:
+                    p.terminate()
+            has_mic, has_loop = self._dev
             cloud.heartbeat({"mic": has_mic, "loopback": has_loop, "autostart": autostart_enabled(),
-                             "queue": len(self.pending()), "browsers": load_state().get("browsers", True)},
+                             "queue": len(self.pending()), "browsers": load_state().get("browsers", True),
+                             "paused": bool(load_state().get("paused")), "live": self.live},
                             load_state().get("last_upload"), self.last_error)
         except Exception as e:
             log("heartbeat: " + repr(e))
@@ -872,6 +894,11 @@ class App:
                 log("Logged in as " + email.get().strip())
                 threading.Thread(target=self.engine._beat, daemon=True).start()
                 self.render()
+                from tkinter import messagebox
+                messagebox.showinfo(APP_NAME, "Done! The recorder now works quietly in the background and starts with Windows.\n\n"
+                                    "During a call your FollowFK CRM shows \"Recording…\", and the AI notes open there by themselves.")
+                self.root.withdraw()
+                os.startfile(WEB_APP)
             except Exception as e:
                 msg.config(text=str(e), fg=self.RED)
 
