@@ -121,7 +121,8 @@ export function duration(sec) {
   return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 export function daysLeft(iso) {
-  return Math.ceil((new Date(iso).getTime() - Date.now()) / 86400000);
+  // 1-hour slack: a brand-new 7-day trial (plus a few seconds of clock difference) shows "7 days", not "8"
+  return Math.ceil((new Date(iso).getTime() - Date.now() - 3600000) / 86400000);
 }
 
 export function debounce(fn, ms = 200) {

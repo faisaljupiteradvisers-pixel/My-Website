@@ -168,7 +168,7 @@ function bankBoxHtml(s) {
     <div class="pay-box">
       <div class="pay-price"><b>${rs(s.price_pkr)}</b> <span class="muted">/ month</span></div>
       <p class="tiny"><b>1.</b> Send the fee to this bank account (bank app, JazzCash or Easypaisa → bank transfer):</p>
-      <div class="pay-acc">${accRow("Bank", s.bank_name)}${accRow("Account title", s.account_title)}${accRow("Account number", s.account_number)}${accRow("IBAN", s.iban)}</div>
+      <div class="pay-acc">${accRow("Bank", s.bank_name)}${accRow("Account number", s.account_number)}${accRow("IBAN", s.iban)}</div>
       ${s.note ? `<p class="tiny muted">${esc(s.note)}</p>` : ""}
       <p class="tiny"><b>2.</b> Then enter the transaction ID from your receipt. Your access is extended as soon as the payment is checked (usually within a few hours).</p>
       <form class="form" data-form="payment">
