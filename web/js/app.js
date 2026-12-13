@@ -695,26 +695,27 @@ function viewApps() {
       <div class="card app-card">
         <div class="app-hero a1">${ico("smartphone", 26)}</div>
         <div class="card-b form">
-          <div><h3>Android phone — CallSync</h3><p class="tiny muted" style="margin:4px 0 0">SIM calls: when a call starts, a notification asks <strong>Save to CRM</strong> or <strong>Personal</strong>. Saved calls are matched to the caller from your call log and turned into notes &amp; follow-ups. Personal calls are never uploaded.${cfg.android_latest_name ? ` Latest version ${esc(cfg.android_latest_name)}.` : ""}</p></div>
-          <a class="btn primary" href="${esc(apkUrl)}" download>${ico("download", 15)}Download Android app</a>
+          <div><h3>FollowFK mobile app (Android)</h3><p class="tiny muted" style="margin:4px 0 0">One app for everything on your phone: log in with this same account, get your <strong>follow-up reminders</strong>, open your CRM, and record calls. When a call starts, a notification asks <strong>Save to CRM</strong> or <strong>Personal</strong>; saved calls become notes &amp; follow-ups, personal calls are never uploaded.${cfg.android_latest_name ? ` Latest version ${esc(cfg.android_latest_name)}.` : ""}</p></div>
+          <a class="btn primary" href="${esc(apkUrl)}" download>${ico("download", 15)}Download Android app <span class="tiny" style="opacity:.8">(about 5 MB)</span></a>
           <details><summary>How to install &amp; set up (2 minutes)</summary>
             <ol class="tiny steps-list">
               <li>Open this page on your phone and tap <strong>Download</strong>. If Chrome warns, tap <em>Download anyway</em>.</li>
               <li>Open the file → allow <em>Install unknown apps</em> for Chrome → <strong>Install</strong>. If Play Protect asks, tap <em>More details → Install anyway</em>.</li>
-              <li>Open <strong>FollowFK CallSync</strong> and log in with this same email and password.</li>
+              <li>Open <strong>FollowFK</strong> and log in with this same email and password.</li>
               <li>Do every step in the app's <strong>Setup</strong> list. It is tailored to your phone brand and Android version: permissions, call recordings folder, battery, autostart, and the phone's own <strong>auto call recording</strong>.</li>
               <li>Make one test call longer than 20 seconds and tap <strong>Save to CRM</strong> on the notification (during the call or after it). In about a minute it appears under <a href="#/calls">Calls</a> with notes.</li>
               <li>Want every call saved without asking? In the app, switch off <em>Har call par poochein</em>.</li>
+              <li>Reminders: allow notifications when the app asks. Follow-up reminders come on this phone (not on the PC).</li>
             </ol>
-            <p class="tiny muted">Android 10 and newer do not let any app record calls by itself. CallSync uses your phone's built-in call recorder (Samsung, Xiaomi, Oppo, Realme, Vivo, Tecno, Infinix and most others have it), and warns you if a call ended without a recording.</p>
+            <p class="tiny muted">Android 10 and newer do not let any app record calls by itself. The app uses your phone's built-in call recorder (Samsung, Xiaomi, Oppo, Realme, Vivo, Tecno, Infinix and most others have it), and warns you if a call ended without a recording.</p>
           </details>
         </div>
       </div>
       <div class="card app-card">
         <div class="app-hero a2">${ico("monitor", 26)}</div>
         <div class="card-b form">
-          <div><h3>Windows PC — auto recorder</h3><p class="tiny muted" style="margin:4px 0 0">WhatsApp Desktop, WhatsApp Web, Phone Link calls: recording starts by itself when a call starts and stops when it ends. Both voices, no button to press.</p></div>
-          <a class="btn primary" href="${DOWNLOADS.pc}" download>${ico("download", 15)}Download for Windows</a>
+          <div><h3>Windows PC — auto recorder</h3><p class="tiny muted" style="margin:4px 0 0">Install once on every PC. Every WhatsApp Desktop, WhatsApp Web and Phone Link call is found by itself: recording starts when the call starts, stops when it ends, and the notes appear in your CRM. Both voices, no button to press. It updates itself.</p></div>
+          <a class="btn primary" href="${DOWNLOADS.pc}" download>${ico("download", 15)}Download for Windows <span class="tiny" style="opacity:.8">(about 24 MB, 1–3 min)</span></a>
           <details><summary>How to install</summary>
             <ol class="tiny steps-list">
               <li>Run <strong>FollowFK-Recorder.exe</strong>. If Windows SmartScreen appears: <em>More info → Run anyway</em>.</li>
@@ -725,18 +726,6 @@ function viewApps() {
             <div class="row" style="gap:6px;align-items:stretch"><input readonly id="psLine" style="flex:1;font-family:ui-monospace,Consolas,monospace;font-size:12px" value="irm ${esc(new URL("downloads/install-recorder.ps1", location.href).href)} | iex" /><button class="btn sm" type="button" data-action="copy-ps">${ico("copy", 14)}Copy</button></div>
           </details>
           <p class="tiny muted" style="margin:0">No install possible? Use the <strong>Record</strong> button at the top of this website for any call on this computer.</p>
-        </div>
-      </div>
-      <div class="card app-card">
-        <div class="app-hero a3">${ico("bell", 26)}</div>
-        <div class="card-b form">
-          <div><h3>Reminders on this device</h3><p class="tiny muted" style="margin:4px 0 0">Install FollowFK like an app and get follow-up reminders, even when every PC is off.</p></div>
-          <div class="row">
-            <button class="btn" type="button" data-action="install-app" id="installBtn" ${installPrompt ? "" : "hidden"}>${ico("download", 15)}Install app</button>
-            <button class="btn primary" type="button" data-action="enable-push">${ico("bell", 15)}Turn on reminders</button>
-          </div>
-          <p class="tiny muted" style="margin:0" id="pushStatus">${esc(pushStatusText())}</p>
-          <p class="tiny muted" style="margin:0">iPhone: Safari → Share → <em>Add to Home Screen</em>, open it from there, then turn on reminders.</p>
         </div>
       </div>
     </div>
