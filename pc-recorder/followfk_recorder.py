@@ -36,7 +36,7 @@ APP_NAME = "FollowFK Recorder"
 VERSION = "1.2.0"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
-WEB_APP = "https://followfk.followfk.workers.dev"
+WEB_APP = "https://faisaljupiteradvisers-pixel.github.io/My-Website/"  # works where *.workers.dev is cut over IPv6
 RATE = 16000                    # saved sample rate (plenty for speech, small files)
 MIN_CALL_SEC = 15               # shorter = not a real call
 MAX_CALL_SEC = 3 * 3600
