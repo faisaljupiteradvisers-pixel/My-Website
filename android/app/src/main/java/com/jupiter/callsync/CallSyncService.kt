@@ -286,7 +286,8 @@ class CallSyncService : Service() {
             .addAction(android.R.drawable.ic_btn_speak_now, "Save to CRM", pi(ACTION_CALL_SAVE, 20_000 + code) { it.putExtra(EXTRA_START, start) })
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Personal", pi(ACTION_CALL_SKIP, 30_000 + code) { it.putExtra(EXTRA_START, start) })
             .build()
-        try { getSystemService(NotificationManager::class.java).notify(ASK_ID, n) } catch (_: Exception) {}
+        try { getSystemService(NotificationManager::class.java).notify(ASK_ID, n); android.util.Log.i("FollowFK", "ask shown voip=$voip") }
+        catch (e: Exception) { android.util.Log.w("FollowFK", "ask failed: $e") }
     }
 
     private fun answerCall(start: Long, save: Boolean) {
@@ -359,20 +360,31 @@ class CallSyncService : Service() {
     private suspend fun watchVoip() {
         val am = getSystemService(AudioManager::class.java)
         var on = 0; var off = 0
+        var lastMode = -99
+        android.util.Log.i("FollowFK", "watchVoip started")
         while (scope.isActive) {
             delay(1500L)
             try {
-                val inCall = am.mode == AudioManager.MODE_IN_COMMUNICATION &&
-                    lastState == TelephonyManager.CALL_STATE_IDLE && !CrmActivity.visible && !manualRecording
+                // Communication mode, or (when another app's ringtone briefly resets the mode) a voice-call player still playing
+                val mode = am.mode
+                val voicePlayer = am.activePlaybackConfigurations.any {
+                    it.audioAttributes.usage == android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION
+                }
+                val commMode = mode == AudioManager.MODE_IN_COMMUNICATION || (voipOn && voicePlayer)
+                if (mode != lastMode) { android.util.Log.i("FollowFK", "audio mode=$mode voicePlayer=$voicePlayer sim=$lastState crm=${CrmActivity.visible} manual=$manualRecording"); lastMode = mode }
+                val inCall = commMode && lastState == TelephonyManager.CALL_STATE_IDLE &&
+                    (!CrmActivity.visible || voicePlayer) && !manualRecording   // CRM's own web recorder also uses this mode, but plays no call audio
                 if (inCall) { on++; off = 0 } else { off++; on = 0 }
                 if (!voipOn && on >= 2) {
                     voipOn = true
                     voipStart = System.currentTimeMillis() - 3000L
+                    android.util.Log.i("FollowFK", "WhatsApp/internet call detected; off=$serviceOff autoSync=${Store.autoSync(this)} ask=${Store.askMode(this)}")
                     if (serviceOff || !Store.autoSync(this)) continue
                     if (Store.askMode(this)) askDuringCall(voipStart, voip = true)
                     else if (CallAccessService.enabled(this)) { startMic(manual = false, voip = true); voipMic = micRec != null }
-                } else if (voipOn && off >= 2) {
+                } else if (voipOn && off >= 3) {
                     voipOn = false
+                    android.util.Log.i("FollowFK", "WhatsApp/internet call ended; recorded=$voipMic")
                     val start = voipStart
                     Store.endCall(this, start, System.currentTimeMillis())
                     getSystemService(NotificationManager::class.java).cancel(ASK_ID)
@@ -386,7 +398,7 @@ class CallSyncService : Service() {
                         sendBroadcast(Intent(BROADCAST).setPackage(packageName))
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) { android.util.Log.w("FollowFK", "watchVoip: $e") }
         }
     }
 

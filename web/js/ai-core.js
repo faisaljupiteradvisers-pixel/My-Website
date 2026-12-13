@@ -68,6 +68,7 @@ ${calendar(tz)}
 ${clientHint ? `The consultant's phone says this call was with: ${clientHint}\n` : ""}
 ${audioNote}
 The conversation is usually in Urdu / Punjabi / English mix. Transcribe it in natural Roman Urdu exactly as spoken (no translation).
+Long calls: put every important fact in crm_notes, but keep "conversation" to at most 250 turns: for calls over about 20 minutes, keep the key exchanges (requirements, numbers, objections, agreed next steps) and drop small talk and repeats. Always finish the JSON.
 
 Return ONLY valid JSON with these keys:
 {
@@ -157,15 +158,17 @@ async function uploadToGemini(blob, key) {
 }
 
 /** Sends the audio to Gemini with the user's own key; returns the parsed JSON. Errors carry .code: nokey | key | quota | audio | net */
-export async function analyzeCall(blob, { key, model, timeoutMs = 170000, ...promptOpts }) {
+export async function analyzeCall(blob, { key, model, timeoutMs = 170000, compact = false, ...promptOpts }) {
   if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
   const audioPart = blob.size > INLINE_LIMIT
     ? await uploadToGemini(blob, key)
     : { inline_data: { mime_type: (blob.type || "audio/webm").split(";")[0], data: await toBase64(blob) } };
-  const body = {
-    contents: [{ parts: [{ text: buildPrompt(promptOpts) }, audioPart] }],
-    generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
-  };
+  // short = true after a reply was cut off (very long call): ask for a compact transcript, the notes stay complete
+  const makeBody = (short) => JSON.stringify({
+    contents: [{ parts: [{ text: buildPrompt(promptOpts) + (short ? "\nIMPORTANT: this call is very long. Keep \"conversation\" to at most 60 short key turns so the JSON stays complete." : "") }, audioPart] }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 32768 },
+  });
+  let short = compact;
   // The chosen model first; if Google says it is busy / over its limit / too slow, the light model takes over.
   const models = [...new Set([model || DEFAULT_MODEL, FALLBACK_MODEL])];
   let lastErr;
@@ -176,7 +179,7 @@ export async function analyzeCall(blob, { key, model, timeoutMs = 170000, ...pro
         r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify(body),
+          body: makeBody(short),
           signal: AbortSignal.timeout(timeoutMs),
         });
         j = await r.json().catch(() => ({}));
@@ -189,7 +192,7 @@ export async function analyzeCall(blob, { key, model, timeoutMs = 170000, ...pro
       if (r.ok) {
         const text = (((j.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || "").join("") || "";
         try { return JSON.parse(text.replace(/^```json\s*|\s*```$/g, "")); }
-        catch (_) { lastErr = aiError("net", "The AI reply could not be read."); continue; }
+        catch (_) { lastErr = aiError("net", "The AI reply could not be read."); short = true; continue; } // cut off: retry asking for less
       }
       const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
       if (r.status === 400 && /audio|file|media|mime|unsupported/i.test(msg) && !/api key/i.test(msg)) throw aiError("audio", "Gemini could not read this audio: " + msg);

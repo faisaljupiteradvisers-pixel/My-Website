@@ -83,6 +83,7 @@ async function processJob(job: Job) {
       me: s?.consultant_name || prof?.full_name, company: s?.company_name || prof?.business_name,
       tz, slots, clientHint: hint, recordedAt: job.recorded_at,
       timeoutMs: 70000, // stay inside the Edge Function time limit; a slow model hands over to the light one
+      compact: /could not be read/.test((job as unknown as { last_error?: string }).last_error || ""), // last reply was cut off (very long call)
     }));
   } catch (e) {
     const code = (e as { code?: string }).code || "net";

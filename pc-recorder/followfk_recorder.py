@@ -33,7 +33,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://faisaljupiteradvisers-pixel.github.io/My-Website/"  # works where *.workers.dev is cut over IPv6
@@ -574,7 +574,7 @@ class Recorder:
             loud = 0.0
             with sf.SoundFile(str(out), "w", samplerate=RATE, channels=2, format="OGG", subtype="VORBIS") as w, \
                     mic_f.open("rb") as fm, pc_f.open("rb") as fp:
-                block = RATE * 30
+                block = RATE * 5   # small blocks: libsndfile's Vorbis encoder overflows the stack on ~40 s writes
                 for _ in range(0, n, block):
                     a = np.frombuffer(fm.read(block * 2), dtype=np.int16)
                     b = np.frombuffer(fp.read(block * 2), dtype=np.int16)
