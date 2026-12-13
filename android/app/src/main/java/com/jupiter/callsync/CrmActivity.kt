@@ -70,7 +70,7 @@ class CrmActivity : AppCompatActivity() {
             setOnClickListener { startActivity(Intent(this@CrmActivity, MainActivity::class.java).putExtra(MainActivity.EXTRA_SETUP, true)) }
         }
         offline = TextView(this).apply {
-            text = "Internet nahi mila. Dobara koshish ke liye yahan dabayein."
+            text = "No internet connection. Tap to try again."
             textSize = 15f; setTextColor(Color.parseColor("#1B1B1A")); gravity = Gravity.CENTER; setPadding(dp(24), dp(24), dp(24), dp(24))
             visibility = View.GONE
             setOnClickListener { visibility = View.GONE; web.reload() }

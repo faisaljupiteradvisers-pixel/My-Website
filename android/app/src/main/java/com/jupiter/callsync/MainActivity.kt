@@ -116,7 +116,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loginScreen() {
-        root.addView(hero("FollowFK", "Apne FollowFK CRM account se login karein. Phir har call ki recording khud CRM mein notes ke sath aa jayegi."))
+        root.addView(hero("FollowFK", "Log in with your FollowFK CRM account. Every call recording will then appear in your CRM with AI notes."))
         root.addView(gap(16))
         val card = card()
         val email = input("Email", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply { setText(Store.email(this@MainActivity)) }
@@ -127,7 +127,7 @@ class MainActivity : AppCompatActivity() {
             btn.isEnabled = false; msg.visibility = View.GONE
             ui.launch {
                 val err = withContext(Dispatchers.IO) {
-                    try { Cloud.signIn(this@MainActivity, email.text.toString().trim(), pass.text.toString()); null } catch (e: Exception) { e.message ?: "Login nahi ho saka" }
+                    try { Cloud.signIn(this@MainActivity, email.text.toString().trim(), pass.text.toString()); null } catch (e: Exception) { e.message ?: "Login failed" }
                 }
                 btn.isEnabled = true
                 if (err != null) { msg.text = err; msg.visibility = View.VISIBLE }
@@ -141,7 +141,7 @@ class MainActivity : AppCompatActivity() {
         card.addView(email); card.addView(gap(10)); card.addView(pass); card.addView(gap(12)); card.addView(msg); card.addView(btn)
         root.addView(card)
         root.addView(gap(14))
-        root.addView(link("Account nahi hai? Website par free account banayein") { open(Cloud.WEB_APP) })
+        root.addView(link("No account? Create a free account on the website") { open(Cloud.WEB_APP) })
     }
 
     private fun homeScreen() {
@@ -150,15 +150,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(gap(14))
 
         // admin switch / notice / update
-        if (CallSyncService.serviceOff) root.addView(banner("FollowFK abhi band hai. Admin ke on karne par recordings khud upload ho jayengi.", red))
+        if (CallSyncService.serviceOff) root.addView(banner("FollowFK is paused. Recordings will upload automatically when the admin turns it back on.", red))
         val notice = Store.str(this, "notice")
         if (notice.isNotBlank()) root.addView(banner(notice, primary))
         val latest = Store.long(this, "latest_code"); val minCode = Store.long(this, "min_code"); val apk = Store.str(this, "apk_url")
         if (apk.isNotBlank() && latest > BuildConfig.VERSION_CODE) {
             val must = minCode > BuildConfig.VERSION_CODE
-            root.addView(banner(if (must) "Naya version zaroori hai (${Store.str(this, "latest_name")}). Update karein." else "Naya version available hai (${Store.str(this, "latest_name")}).", if (must) red else amber, "Update download") { open(apk) })
+            root.addView(banner(if (must) "A required update is available (${Store.str(this, "latest_name")}). Please update." else "A new version is available (${Store.str(this, "latest_name")}).", if (must) red else amber, "Download update") { open(apk) })
         }
-        if (acc != null && !acc.active) root.addView(banner("Aapka plan khatam / band hai. Recordings phone par mehfooz hain; plan chalu hote hi upload ho jayengi.", red))
+        if (acc != null && !acc.active) root.addView(banner("Your plan has ended. Recordings are kept safely on the phone and will upload when your plan is active again.", red))
 
         // status
         val steps = steps()
@@ -166,16 +166,16 @@ class MainActivity : AppCompatActivity() {
         val queue = Store.queue(this).size
         val st = card()
         st.addView(text(when {
-            pending > 0 -> "Setup: $pending kaam baqi"
-            queue > 0 -> "$queue recording upload ho rahi hain"
-            else -> "Sab tayyar"
+            pending > 0 -> "Setup: $pending step(s) left"
+            queue > 0 -> "Uploading $queue recording(s)"
+            else -> "All set"
         }, if (pending > 0) amber else green, 18f, bold = true))
         st.addView(text(when {
-            pending > 0 -> "Neeche ke steps poore karein taake koi call miss na ho."
-            else -> "Har call ke baad recording khud cloud par jayegi aur AI notes CRM mein aa jayenge."
+            pending > 0 -> "Complete the steps below so no call is missed."
+            else -> "After every call the recording is uploaded and AI notes appear in your CRM."
         }, muted, 14f).apply { setPadding(0, dp(4), 0, 0) })
         val missed = Store.long(this, "missed_count")
-        if (missed > 0) st.addView(text("$missed call(s) ki recording nahi mili. Phone ki auto call recording check karein.", red, 13.5f).apply { setPadding(0, dp(6), 0, 0) })
+        if (missed > 0) st.addView(text("No recording found for $missed call(s). Check your phone's automatic call recording.", red, 13.5f).apply { setPadding(0, dp(6), 0, 0) })
         root.addView(st)
         root.addView(gap(14))
 
@@ -189,36 +189,36 @@ class MainActivity : AppCompatActivity() {
         // actions
         root.addView(section("Kaam"))
         val act = card()
-        act.addView(button(if (CallSyncService.manualRecording) "Stop & save recording" else "Abhi record karein (speaker / voice note)", if (CallSyncService.manualRecording) red else primary, Color.WHITE) {
+        act.addView(button(if (CallSyncService.manualRecording) "Stop & save recording" else "Record now (speaker / voice note)", if (CallSyncService.manualRecording) red else primary, Color.WHITE) {
             CallSyncService.start(this, CallSyncService.ACTION_TOGGLE_REC)
         })
         act.addView(gap(8))
-        act.addView(button("Recording file upload karein", Color.WHITE, ink) { pickAudio.launch(arrayOf("audio/*")) })
+        act.addView(button("Upload a recording file", Color.WHITE, ink) { pickAudio.launch(arrayOf("audio/*")) })
         act.addView(gap(8))
-        act.addView(button("Abhi check / upload karein", Color.WHITE, ink) { CallSyncService.start(this, CallSyncService.ACTION_SCAN); toast("Check ho raha hai…") })
+        act.addView(button("Check and upload now", Color.WHITE, ink) { CallSyncService.start(this, CallSyncService.ACTION_SCAN); toast("Checking…") })
         act.addView(gap(8))
-        act.addView(button("CRM kholen", primary, Color.WHITE) {
+        act.addView(button("Open CRM", primary, Color.WHITE) {
             if (intent.getBooleanExtra(EXTRA_SETUP, false)) finish() else openCrm()
         })
         act.addView(gap(10))
-        act.addView(switch("Calls khud upload karein", Store.autoSync(this)) { Store.setAutoSync(this, it) })
-        act.addView(switch("Har call par poochein: Save to CRM ya Personal (OFF = har call khud upload)", Store.askMode(this)) { Store.setAskMode(this, it) })
-        act.addView(switch("Follow-up reminders is phone par (WhatsApp / Call button ke sath)", Store.remindersOn(this)) { Store.setRemindersOn(this, it) })
-        act.addView(switch(if (Build.VERSION.SDK_INT <= 28) "Call khud record karein (mic)" else "Phone recorder na ho to mic se record karein (sirf aapki awaaz / speaker)", Store.micFallback(this)) { Store.setMicFallback(this, it) })
+        act.addView(switch("Upload calls automatically", Store.autoSync(this)) { Store.setAutoSync(this, it) })
+        act.addView(switch("Ask after each call: Save to CRM or Personal (off = upload every call)", Store.askMode(this)) { Store.setAskMode(this, it) })
+        act.addView(switch("Follow-up reminders on this phone (with WhatsApp / Call buttons)", Store.remindersOn(this)) { Store.setRemindersOn(this, it) })
+        act.addView(switch(if (Build.VERSION.SDK_INT <= 28) "Record calls with the microphone" else "If the phone has no call recorder, record with the microphone (your voice / speaker only)", Store.micFallback(this)) { Store.setMicFallback(this, it) })
         root.addView(act)
         root.addView(gap(14))
 
         // recent uploads
-        root.addView(section("Haal hi ki recordings"))
+        root.addView(section("Recent recordings"))
         val rc = card()
-        if (jobs.isEmpty() && queue == 0) rc.addView(text("Abhi koi recording nahi. Call ke baad yahan nazar aayegi.", muted, 14f))
-        Store.queue(this).take(5).forEach { rc.addView(jobRow(it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } }, "Upload baqi" + if (it.error.isNotBlank()) " · ${it.error.take(60)}" else "", amber)) }
+        if (jobs.isEmpty() && queue == 0) rc.addView(text("No recordings yet. They will appear here after a call.", muted, 14f))
+        Store.queue(this).take(5).forEach { rc.addView(jobRow(it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } }, "Waiting to upload" + if (it.error.isNotBlank()) " · ${it.error.take(60)}" else "", amber)) }
         jobs.forEach { j ->
             val (label, color) = when (j.status) {
                 "done" -> "Notes ban gaye" to green
-                "queued", "processing" -> "AI notes ban rahe hain" to primary
+                "queued", "processing" -> "Creating AI notes" to primary
                 "skipped" -> "Khaali call (skip)" to muted
-                else -> (if (j.error.startsWith("nokey")) "Gemini key chahiye (website → Settings)" else "Masla: ${j.error.substringAfter(": ").take(70)}") to red
+                else -> (if (j.error.startsWith("nokey")) "Gemini key needed (website → Settings)" else "Problem: ${j.error.substringAfter(": ").take(70)}") to red
             }
             rc.addView(jobRow(j.name, label, color))
         }
@@ -245,29 +245,29 @@ class MainActivity : AppCompatActivity() {
     private fun steps(): List<Step> {
         val out = mutableListOf<Step>()
         val missing = DeviceHelper.missingPermissions(this)
-        out.add(Step("Permissions", "Phone, call log, contacts, mic, audio files${if (Build.VERSION.SDK_INT >= 33) ", notifications" else ""}. Inse pata chalta hai call kis se thi.",
+        out.add(Step("Permissions", "Phone, call log, contacts, mic, audio files${if (Build.VERSION.SDK_INT >= 33) ", notifications" else ""}. Used to know who the call was with.",
             missing.isEmpty(), "Allow") {
             val denied = missing.any { !ActivityCompat.shouldShowRequestPermissionRationale(this, it) && Store.flag(this, "perm_asked") }
             Store.setFlag(this, "perm_asked")
-            if (denied) { DeviceHelper.openAppDetails(this); toast("Permissions → sab Allow karein") } else permLauncher.launch(DeviceHelper.permissions())
+            if (denied) { DeviceHelper.openAppDetails(this); toast("Permissions → allow all") } else permLauncher.launch(DeviceHelper.permissions())
         })
-        if (Build.VERSION.SDK_INT >= 30) out.add(Step("Call recordings folder", "\"All files access\" ON karein taake phone ki har call recording mil sake.",
+        if (Build.VERSION.SDK_INT >= 30) out.add(Step("Call recordings folder", "Turn on \"All files access\" so every call recording on the phone can be found.",
             DeviceHelper.hasAllFilesAccess(), "Open") { DeviceHelper.openAllFilesAccess(this) })
-        if (DeviceHelper.needsPhoneRecorder()) out.add(Step("Phone ki auto call recording ON",
-            DeviceHelper.phoneRecorderHelp() + if (Store.flag(this, "native_seen")) "" else "\nON karne ke baad ek test call karein: recording yahan nazar aayegi.",
+        if (DeviceHelper.needsPhoneRecorder()) out.add(Step("Phone automatic call recording",
+            DeviceHelper.phoneRecorderHelp() + if (Store.flag(this, "native_seen")) "" else "\nAfter turning it on, make a test call: the recording will appear here.",
             Store.flag(this, "native_seen"), "Phone settings") { DeviceHelper.openPhoneRecorderSettings(this) })
-        else out.add(Step("Call recording", "Is Android version par FollowFK khud call record karta hai.", Store.micFallback(this), "ON") { Store.setMicFallback(this, true); render() })
-        out.add(Step("WhatsApp calls (phone par)", "Accessibility → Installed apps → \"FollowFK call recording\" → ON. Agar switch band ho: App info → ⋮ (upar kona) → \"Allow restricted settings\", phir dobara. Agar ⋮ mein yeh option hi na ho (jaise TECNO/Infinix): phone par sirf SIM calls record hongi, WhatsApp calls PC par (WhatsApp Desktop/Web) karein, wahan recording khud hoti hai. WhatsApp call par speaker ON rakhein taake client ki awaaz bhi aaye.",
+        else out.add(Step("Call recording", "On this Android version FollowFK records calls itself.", Store.micFallback(this), "ON") { Store.setMicFallback(this, true); render() })
+        out.add(Step("WhatsApp calls (on the phone)", "Accessibility → Installed apps → \"FollowFK call recording\" → On. If the switch is greyed out: App info → ⋮ (top corner) → \"Allow restricted settings\", then try again. If ⋮ has no such option (e.g. TECNO/Infinix), only SIM calls are recorded on the phone: take WhatsApp calls on your PC (WhatsApp Desktop/Web), where recording is automatic. Keep the speaker on during WhatsApp calls so the client's voice is recorded too.",
             CallAccessService.enabled(this), "Open") {
             try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) { DeviceHelper.openAppDetails(this) }
             toast("Installed apps → FollowFK call recording → ON")
         })
-        out.add(Step("Battery: Unrestricted", "Taake phone FollowFK ko background mein band na kare.",
+        out.add(Step("Battery: Unrestricted", "So the phone does not stop FollowFK in the background.",
             DeviceHelper.batteryUnrestricted(this), "Allow") { DeviceHelper.requestBattery(this) })
         if (DeviceHelper.hasAutostartScreen()) out.add(Step("${android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }}: Autostart", DeviceHelper.autostartHelp(),
             Store.flag(this, "autostart_opened"), "Open") { DeviceHelper.openAutostart(this) })
         val acc = account
-        out.add(Step("AI notes (Gemini key)", "Website → Settings mein apni free Gemini key save karein. Iske baghair notes nahi banenge (recordings phir bhi mehfooz rahengi).",
+        out.add(Step("AI notes (Gemini key)", "Save your free Gemini key on the website → Settings. Without it no notes are created (recordings are still kept safely).",
             acc?.hasKey == true, "Kholen") { openCrm(Cloud.WEB_APP + "/#/settings") })
         return out
     }
@@ -296,7 +296,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun importAudio(uri: Uri) {
-        if (!Store.loggedIn(this)) { toast("Pehle login karein"); return }
+        if (!Store.loggedIn(this)) { toast("Please log in first"); return }
         ui.launch {
             val ok = withContext(Dispatchers.IO) {
                 try {
@@ -318,8 +318,8 @@ class MainActivity : AppCompatActivity() {
                     true
                 } catch (e: Exception) { false }
             }
-            if (ok) { toast("Recording upload ho rahi hai — notes CRM mein aa jayenge"); CallSyncService.start(this@MainActivity, CallSyncService.ACTION_SCAN) }
-            else toast("File nahi khul saki")
+            if (ok) { toast("Uploading the recording — notes will appear in your CRM"); CallSyncService.start(this@MainActivity, CallSyncService.ACTION_SCAN) }
+            else toast("Could not open the file")
             render()
         }
     }

@@ -68,14 +68,14 @@ class CallSyncService : Service() {
 
         /** One line for the CRM screen's top strip, and whether everything is fine. */
         fun statusLine(ctx: Context): Pair<String, Boolean> = when {
-            serviceOff -> "FollowFK admin ne band kiya hai" to false
-            manualRecording -> "Recording chal rahi hai" to true
-            DeviceHelper.missingPermissions(ctx).isNotEmpty() -> "Recorder setup adhoora hai: yahan dabayein" to false
-            !Store.autoSync(ctx) -> "Auto upload band hai: yahan dabayein" to false
-            Store.queue(ctx).isNotEmpty() -> "Recorder ON · ${Store.queue(ctx).size} recording upload baqi" to true
+            serviceOff -> "FollowFK has been paused by the admin" to false
+            manualRecording -> "Recording in progress" to true
+            DeviceHelper.missingPermissions(ctx).isNotEmpty() -> "Setup is not complete: tap to finish" to false
+            !Store.autoSync(ctx) -> "Auto upload is off: tap to turn it on" to false
+            Store.queue(ctx).isNotEmpty() -> "Recorder on · ${Store.queue(ctx).size} recording(s) waiting to upload" to true
             Store.askMode(ctx) && Store.pending(ctx).isNotEmpty() -> "${Store.pending(ctx).size} call: Save ya Personal chunein (notification)" to true
-            Store.askMode(ctx) -> "Recorder ON · har call par poochega: Save / Personal" to true
-            else -> "Call recorder ON · har call khud CRM mein" to true
+            Store.askMode(ctx) -> "Recorder on · asks after each call: Save or Personal" to true
+            else -> "Recorder on · every call goes to your CRM" to true
         }
 
         fun start(ctx: Context, action: String? = null) {
@@ -104,7 +104,7 @@ class CallSyncService : Service() {
         super.onCreate()
         running = true
         channels()
-        goForeground("Calls ka intezar…")
+        goForeground("Waiting for calls…")
         watchCalls()
         scope.launch { watchVoip() }
         loop = scope.launch {
@@ -143,15 +143,15 @@ class CallSyncService : Service() {
         try {
             wl.acquire(10 * 60_000L)
             if (heartbeat) checkConfig()
-            if (serviceOff) { status("FollowFK abhi band hai (admin)"); return@withLock }
+            if (serviceOff) { status("FollowFK is paused by the admin"); return@withLock }
             if (Store.autoSync(this)) Recordings.scan(this)
             val sent = Recordings.flush(this)
             val left = Store.queue(this).size
             status(when {
-                left > 0 -> "$left recording upload ke liye baqi (internet aate hi jayegi)"
-                sent > 0 -> "$sent recording cloud par bhej di"
+                left > 0 -> "$left recording(s) waiting to upload (will send when online)"
+                sent > 0 -> "$sent recording(s) uploaded"
                 Store.askMode(this) -> "Tayyar: call aate hi poochega: Save to CRM / Personal"
-                else -> "Tayyar: har call ki recording khud CRM mein jayegi"
+                else -> "Ready: every call recording goes to your CRM"
             })
             if (heartbeat || sent > 0) beat()
             remindDue()
@@ -253,9 +253,9 @@ class CallSyncService : Service() {
         if (Store.askMode(this) && choice?.save != true) return // personal / not chosen: no warning
         if (!nativeFound && talked >= 20 && Store.autoSync(this) && !serviceOff) {
             Store.setLong(this, "missed_count", Store.long(this, "missed_count") + 1)
-            Store.log(this, "Call (${talked}s) ki recording nahi mili")
-            alert("Is call ki recording nahi mili",
-                if (DeviceHelper.needsPhoneRecorder()) "Phone ki auto call recording ON karein. FollowFK kholen → Setup." else "FollowFK kholen aur Setup check karein.")
+            Store.log(this, "No recording found for a ${talked}s call")
+            alert("No recording found for this call",
+                if (DeviceHelper.needsPhoneRecorder()) "Turn on your phone's automatic call recording. Open FollowFK → Setup." else "Open FollowFK and check Setup.")
         }
     }
 
@@ -278,11 +278,11 @@ class CallSyncService : Service() {
     /** Pops up on top of the call screen: Save to CRM / Personal. */
     private fun askDuringCall(start: Long, voip: Boolean = false) {
         val code = (start / 1000L % 100_000L).toInt()
-        val body = if (voip) "Save: abhi se recording shuru (speaker ON rakhein taake client ki awaaz bhi aaye). Personal: kuch record nahi hoga."
-                   else "Save: recording se notes aur follow-up banenge.\nPersonal: kuch upload nahi hoga."
+        val body = if (voip) "Save: recording starts now (keep the speaker on so the client's voice is recorded too). Personal: nothing is recorded."
+                   else "Save: the recording becomes notes and a follow-up.\nPersonal: nothing is uploaded."
         val n = NotificationCompat.Builder(this, CH_ASK)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (voip) "WhatsApp call: CRM mein save karein?" else "Ye call CRM mein save karein?")
+            .setContentTitle(if (voip) "WhatsApp call: save to CRM?" else "Save this call to CRM?")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -306,15 +306,15 @@ class CallSyncService : Service() {
             // WhatsApp call, or no phone recorder on this phone: record with the mic from now on
             if (voip && micRec == null && !manualRecording) { startMic(manual = false, voip = true); voipMic = micRec != null }
             else if (live && Store.micFallback(this) && !manualRecording && micRec == null) startMic(manual = false)
-            if (voip && !CallAccessService.enabled(this)) alert("WhatsApp call ki awaaz ke liye 1 setting", "FollowFK kholen → Setup → \"WhatsApp calls\" ON karein. Is ke baghair Android mic ki jagah khamoshi deta hai.")
+            if (voip && !CallAccessService.enabled(this)) alert("One setting needed for WhatsApp call audio", "Open FollowFK → Setup → turn on \"WhatsApp calls\". Without it, Android records silence instead of the microphone.")
             if (live) nm.notify(ASK_ID, NotificationCompat.Builder(this, CH_ASK)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle(if (voip) "Recording chal rahi hai ✓" else "Save ho jayegi ✓")
-                .setContentText(if (voip) "Speaker ON rakhein taake client ki awaaz bhi record ho." else "Call khatam hote hi recording CRM mein jayegi.")
+                .setContentTitle(if (voip) "Recording in progress ✓" else "Will be saved ✓")
+                .setContentText(if (voip) "Keep the speaker on so the client's voice is recorded too." else "The recording goes to your CRM when the call ends.")
                 .setPriority(NotificationCompat.PRIORITY_LOW).setTimeoutAfter(8_000L).setAutoCancel(true).build())
             else nm.cancel(ASK_ID)
         } else {
-            Store.log(this, "Call: Personal (upload nahi hogi)")
+            Store.log(this, "Call: Personal (not uploaded)")
             if (live && micRec != null && !manualRecording) { stopMic(manual = false, discard = true); voipMic = false }
             nm.cancel(ASK_ID)
         }
@@ -341,7 +341,7 @@ class CallSyncService : Service() {
             val n = NotificationCompat.Builder(this, CH_ASK)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("$who ($mins, $time)")
-                .setContentText("Is call ke notes CRM mein banayein?")
+                .setContentText("Create CRM notes for this call?")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .addAction(android.R.drawable.ic_btn_speak_now, "Save to CRM", pi(ACTION_FILE_SAVE, id) { i -> i.putExtra(EXTRA_KEY, it.key) })
@@ -355,7 +355,7 @@ class CallSyncService : Service() {
         if (key.isBlank()) return
         getSystemService(NotificationManager::class.java).cancel(fileNotifId(key))
         val it = Store.answerPending(this, key, save) ?: return
-        Store.log(this, (if (save) "Save to CRM: " else "Personal, upload nahi ki: ") + it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } })
+        Store.log(this, (if (save) "Save to CRM: " else "Personal, not uploaded: ") + it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } })
         if (save) scope.launch { cycle(heartbeat = false) }
         sendBroadcast(Intent(BROADCAST).setPackage(packageName))
     }
@@ -418,7 +418,7 @@ class CallSyncService : Service() {
         else listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
         for (src in sources) {
             try {
-                goForeground(if (manual) "Recording… (Stop dabayen)" else if (voip) "WhatsApp call record ho rahi hai" else "Call record ho rahi hai", mic = true)
+                goForeground(if (manual) "Recording… (tap Stop to finish)" else if (voip) "Recording WhatsApp call" else "Recording call", mic = true)
                 val mr = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
                 mr.setAudioSource(src)
                 mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -437,8 +437,8 @@ class CallSyncService : Service() {
                 micRec = null
             }
         }
-        goForeground("Mic recording shuru nahi ho saki")
-        Store.log(this, "Mic recording shuru nahi ho saki")
+        goForeground("Microphone recording could not start")
+        Store.log(this, "Microphone recording could not start")
     }
 
     /** Stops the mic and returns the file (for calls). */
@@ -498,7 +498,7 @@ class CallSyncService : Service() {
         val toggle = PendingIntent.getService(this, 1, Intent(this, CallSyncService::class.java).setAction(ACTION_TOGGLE_REC), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CH_STATUS)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (manualRecording) "Recording chal rahi hai" else "FollowFK")
+            .setContentTitle(if (manualRecording) "Recording in progress" else "FollowFK")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)

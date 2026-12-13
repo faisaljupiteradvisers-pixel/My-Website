@@ -77,8 +77,8 @@ object Cloud {
         if (r.code !in 200..299) {
             val e = errText(r)
             throw HttpError(r.code, when {
-                e.contains("Invalid login", true) -> "Email ya password ghalat hai."
-                e.contains("not confirmed", true) -> "Pehle apni email confirm karein (inbox / spam check karein)."
+                e.contains("Invalid login", true) -> "Incorrect email or password."
+                e.contains("not confirmed", true) -> "Please confirm your email first (check your inbox and spam folder)."
                 else -> e
             })
         }

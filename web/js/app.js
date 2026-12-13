@@ -704,7 +704,7 @@ function viewApps() {
               <li>Open <strong>FollowFK</strong> and log in with this same email and password.</li>
               <li>Do every step in the app's <strong>Setup</strong> list. It is tailored to your phone brand and Android version: permissions, call recordings folder, battery, autostart, and the phone's own <strong>auto call recording</strong>.</li>
               <li>Make one test call longer than 20 seconds and tap <strong>Save to CRM</strong> on the notification (during the call or after it). In about a minute it appears under <a href="#/calls">Calls</a> with notes.</li>
-              <li>Want every call saved without asking? In the app, switch off <em>Har call par poochein</em>.</li>
+              <li>Want every call saved without asking? In the app, switch off <em>Ask after each call</em>.</li>
               <li>Reminders: allow notifications when the app asks. Follow-up reminders come on this phone (not on the PC).</li>
             </ol>
             <p class="tiny muted">Android 10 and newer do not let any app record calls by itself. The app uses your phone's built-in call recorder (Samsung, Xiaomi, Oppo, Realme, Vivo, Tecno, Infinix and most others have it), and warns you if a call ended without a recording.</p>

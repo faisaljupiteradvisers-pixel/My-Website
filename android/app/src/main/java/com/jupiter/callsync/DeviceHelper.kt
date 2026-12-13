@@ -69,13 +69,13 @@ object DeviceHelper {
     fun hasAutostartScreen(): Boolean = listOf("xiaomi", "redmi", "poco", "oppo", "realme", "oneplus", "vivo", "iqoo", "tecno", "infinix", "itel", "huawei", "honor", "samsung").any { mfg.contains(it) }
 
     fun autostartHelp(): String = when {
-        mfg.contains("xiaomi") || mfg.contains("redmi") || mfg.contains("poco") -> "Autostart ON karein, phir Battery saver → No restrictions."
-        mfg.contains("oppo") || mfg.contains("realme") || mfg.contains("oneplus") -> "Auto launch ON karein, aur Battery → Allow background activity."
-        mfg.contains("vivo") || mfg.contains("iqoo") -> "Background / Autostart ON karein, aur High background power usage allow karein."
-        mfg.contains("tecno") || mfg.contains("infinix") || mfg.contains("itel") -> "Phone Master → Auto-start ON karein, aur App launch → Manage manually (sab ON)."
+        mfg.contains("xiaomi") || mfg.contains("redmi") || mfg.contains("poco") -> "Turn on Autostart, then Battery saver → No restrictions."
+        mfg.contains("oppo") || mfg.contains("realme") || mfg.contains("oneplus") -> "Turn on Auto launch, and Battery → Allow background activity."
+        mfg.contains("vivo") || mfg.contains("iqoo") -> "Turn on Background / Autostart, and allow High background power usage."
+        mfg.contains("tecno") || mfg.contains("infinix") || mfg.contains("itel") -> "Phone Master → turn on Auto-start, and App launch → Manage manually (all on)."
         mfg.contains("huawei") || mfg.contains("honor") -> "App launch → Manage manually → Auto-launch, Secondary launch, Run in background ON."
-        mfg.contains("samsung") -> "Battery → Background usage limits → Never sleeping apps mein FollowFK add karein."
-        else -> "App info → Battery → Unrestricted karein."
+        mfg.contains("samsung") -> "Battery → Background usage limits → add FollowFK to Never sleeping apps."
+        else -> "App info → Battery → set to Unrestricted."
     }
 
     fun openAutostart(ctx: Context) {
@@ -123,7 +123,7 @@ object DeviceHelper {
         mfg.contains("vivo") || mfg.contains("iqoo") -> "Phone app → Settings → Call recording → Auto record all calls ON."
         mfg.contains("tecno") || mfg.contains("infinix") || mfg.contains("itel") -> "Phone app → Settings → Call recording → Auto call recording → All calls."
         mfg.contains("huawei") || mfg.contains("honor") -> "Phone app → ⋮ → Settings → Auto-record calls ON."
-        mfg.contains("google") -> "Phone app → Settings → Call recording → Always record → All numbers (jahan available ho)."
+        mfg.contains("google") -> "Phone app → Settings → Call recording → Always record → All numbers (where available)."
         else -> "Phone (dialer) app → Settings → Call recording → Auto record → All calls."
     }
 

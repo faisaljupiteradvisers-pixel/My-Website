@@ -53,9 +53,9 @@ object Recordings {
             } else {
                 val d = Store.decisionFor(ctx, modified, dur)
                 when {
-                    d == null -> { Store.addPending(ctx, item); Store.log(ctx, "Recording mili, aapke jawab ka intezar: $who") }
+                    d == null -> { Store.addPending(ctx, item); Store.log(ctx, "Recording found, waiting for your choice: $who") }
                     d.save -> { Store.enqueue(ctx, item); Store.log(ctx, "Recording mili (Save): $who"); added++ }
-                    else -> { Store.markSeen(ctx, key); Store.log(ctx, "Personal call, upload nahi ki: $who") }
+                    else -> { Store.markSeen(ctx, key); Store.log(ctx, "Personal call, not uploaded: $who") }
                 }
             }
         }
@@ -179,7 +179,7 @@ object Recordings {
                 } else File(it.path)
                 if (!file.exists()) {
                     Store.remove(ctx, it.key)
-                    Store.log(ctx, "File ab phone par nahi: ${it.name}")
+                    Store.log(ctx, "File no longer on the phone: ${it.name}")
                     continue
                 }
                 val uid = Store.userId(ctx)
@@ -197,17 +197,17 @@ object Recordings {
                 if (it.deleteAfter) File(it.path).delete()
                 Store.setLong(ctx, "last_upload_at", System.currentTimeMillis())
                 Store.setStr(ctx, "last_error", "")
-                Store.log(ctx, "Cloud par bhej di: ${it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } }}")
+                Store.log(ctx, "Uploaded: ${it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } }}")
                 ok++
             } catch (e: Exception) {
                 val code = (e as? Cloud.HttpError)?.code ?: 0
                 val msg = e.message ?: e.toString()
-                if (code == 401) { Store.log(ctx, "Login dobara karein"); return ok }
+                if (code == 401) { Store.log(ctx, "Please log in again"); return ok }
                 val att = it.attempts + 1
                 val wait = minOf(6 * 60L, 1L shl minOf(att, 8)) * 60_000L
                 if (code == 413) Store.remove(ctx, it.key) else Store.update(ctx, it.copy(attempts = att, nextTry = now + wait, error = msg))
                 Store.setStr(ctx, "last_error", msg.take(200))
-                Store.log(ctx, "Upload nahi hui (${it.name}): $msg")
+                Store.log(ctx, "Upload failed (${it.name}): $msg")
             } finally {
                 tmp?.delete()
             }
