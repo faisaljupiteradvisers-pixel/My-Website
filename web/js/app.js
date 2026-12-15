@@ -969,18 +969,155 @@ async function loadAdmin() {
 // =====================================================================
 // Client drawer
 // =====================================================================
+// ---------- open windows and the phone's Back button ----------
+// Every window (client drawer, call view, record panel, long-press menu) adds one history entry,
+// so the phone's Back button (and the browser's) closes the top window instead of leaving the page.
+// The history entries are brought in line with the open windows once per task (closing one window and
+// opening the next in the same tap just reuses its entry), and never while our own Back is still on its way.
+const layers = []; // open windows, top last
+const hist = { entries: 0, busy: false, queued: false, guard: 0 };
+function pushLayer(name) {
+  if (layers.includes(name)) return;
+  layers.push(name);
+  queueHistSync();
+}
+function popLayer(name) {
+  const i = layers.lastIndexOf(name);
+  if (i < 0) return; // already closed by Back
+  layers.splice(i, 1);
+  queueHistSync();
+}
+function queueHistSync() {
+  if (hist.queued) return;
+  hist.queued = true;
+  setTimeout(() => { hist.queued = false; histSync(); }, 0);
+}
+function histSync() {
+  if (hist.busy) return;
+  const diff = hist.entries - layers.length;
+  if (diff > 0) {
+    hist.busy = true;
+    hist.entries -= diff;
+    clearTimeout(hist.guard);
+    hist.guard = setTimeout(() => { hist.busy = false; histSync(); }, 1500); // in case no popstate comes
+    history.go(-diff);
+  } else {
+    while (hist.entries < layers.length) history.pushState({ ffkLayer: ++hist.entries }, "");
+  }
+}
+const LAYER_CLOSERS = {
+  sheet: () => closeSheet(),
+  call: () => closeCall(),
+  drawer: () => closeDrawer(),
+  rec: () => { if (rec.stage === "setup") { rec.stage = "idle"; rec.client = null; renderRec(); } },
+};
+window.addEventListener("popstate", (e) => {
+  if (hist.busy) { hist.busy = false; clearTimeout(hist.guard); histSync(); return; } // our own Back arrived
+  // the user pressed Back (or Forward): close windows down to the entry we landed on
+  hist.entries = (e.state && e.state.ffkLayer) || 0;
+  while (layers.length > hist.entries) {
+    const top = layers.pop();
+    LAYER_CLOSERS[top]();
+  }
+  histSync(); // a left-over entry (e.g. after a reload) is stepped over
+});
+
 function openDrawer(html) {
   $("#drawer").innerHTML = html;
   $("#drawer").hidden = false;
   $("#drawerBackdrop").hidden = false;
   document.body.style.overflow = "hidden";
+  pushLayer("drawer");
 }
 function closeDrawer() {
   state.drawer = null;
   $("#drawer").hidden = true;
   $("#drawerBackdrop").hidden = true;
-  document.body.style.overflow = "";
+  if (!state.callOpen) document.body.style.overflow = "";
+  popLayer("drawer");
 }
+
+// ---------- long-press menu (right-click on a computer) ----------
+function openSheet(html) {
+  $("#sheet").innerHTML = html;
+  $("#sheet").hidden = false;
+  $("#sheetBackdrop").hidden = false;
+  pushLayer("sheet");
+}
+function closeSheet() {
+  if ($("#sheet").hidden) return;
+  $("#sheet").hidden = true;
+  $("#sheetBackdrop").hidden = true;
+  $("#sheet").innerHTML = "";
+  popLayer("sheet");
+}
+function rowMenu(row) {
+  let client = null, call = null;
+  if (row.dataset.action === "open-call") {
+    call = state.calls.find((x) => String(x.id) === row.dataset.id);
+    if (call) client = state.clients.find((x) => x.phone === call.client_phone) || null;
+  } else client = state.clients.find((x) => String(x.id) === row.dataset.id);
+  if (!client && !call) return;
+  const phone = client ? client.phone : call.client_phone;
+  const linked = isLinkedPhone(phone);
+  const name = (client && client.client_name) || (call && call.client_name) || displayPhone(phone);
+  const item = (icon, label, attrs, cls = "") => `<button type="button" class="sheet-item ${cls}" ${attrs}>${ico(icon, 18)}<span>${label}</span></button>`;
+  const id = client && client.id;
+  openSheet(`
+    <div class="sheet-h">${avatar(name)}<div style="min-width:0"><strong class="clip">${esc(name)}</strong><span class="tiny muted">${esc(displayPhone(phone))}</span></div></div>
+    ${call ? item("notes", "Open call notes", `data-action="open-call" data-id="${call.id}"`) : ""}
+    ${client ? item("user", "Details / edit", `data-action="open-client" data-id="${id}"`) : ""}
+    ${client && !call ? item("notes", "Full call notes", `data-action="full-notes" data-id="${id}"`) : ""}
+    ${client ? item("clock", "Call history", `data-action="client-calls" data-id="${id}"`) : ""}
+    ${client && linked ? item("chat", "WhatsApp", `data-action="wa" data-id="${id}"`, "wa") : ""}
+    ${linked ? item("phone", "Call", `data-action="call-phone" data-phone="${esc(phone)}"`) : ""}
+    ${linked ? item("copy", "Copy number", `data-action="copy-text" data-text="${esc(displayPhone(phone))}"`) : ""}
+    ${client && client.status === "Pending" ? item("check", "Mark done / next step", `data-action="done" data-id="${id}"`) : ""}
+    ${client && client.status === "Pending" ? item("repeat", "Move to tomorrow (+1 day)", `data-action="snooze" data-id="${id}"`) : ""}
+    ${client ? item("mic", "Record a call", `data-action="rec-open" data-id="${id}"`) : ""}
+    ${call ? item("copy", "Copy call notes", `data-action="copy-call" data-id="${call.id}"`) : ""}
+    ${client ? item("x", "Delete client", `data-action="delete-client" data-id="${id}"`, "danger") : ""}
+    <button type="button" class="sheet-item cancel" data-action="close-sheet"><span>Cancel</span></button>`);
+}
+
+const LP = { timer: 0, x: 0, y: 0, fired: false, el: null };
+const LP_ROWS = '#page [data-action="open-client"], #page [data-action="open-call"]';
+function lpCancel() {
+  clearTimeout(LP.timer);
+  if (LP.el) LP.el.classList.remove("pressing");
+  LP.el = null;
+}
+document.addEventListener("touchstart", (e) => {
+  lpCancel();
+  LP.fired = false;
+  const row = e.target.closest(LP_ROWS);
+  if (!row || e.touches.length > 1 || e.target.closest("button, a, input, select, textarea")) return;
+  LP.x = e.touches[0].clientX; LP.y = e.touches[0].clientY; LP.el = row;
+  row.classList.add("pressing");
+  LP.timer = setTimeout(() => {
+    LP.fired = true;
+    lpCancel();
+    if (navigator.vibrate) try { navigator.vibrate(15); } catch (_) {}
+    rowMenu(row);
+  }, 450);
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (LP.el && Math.hypot(e.touches[0].clientX - LP.x, e.touches[0].clientY - LP.y) > 10) lpCancel();
+}, { passive: true });
+document.addEventListener("touchend", (e) => {
+  lpCancel();
+  if (LP.fired) { e.preventDefault(); setTimeout(() => { LP.fired = false; }, 400); }
+});
+document.addEventListener("touchcancel", lpCancel);
+// the tap that ends a long press must not also open the row
+document.addEventListener("click", (e) => { if (LP.fired) { LP.fired = false; e.preventDefault(); e.stopPropagation(); } }, true);
+document.addEventListener("contextmenu", (e) => {
+  const row = e.target.closest(LP_ROWS);
+  if (!row) return;
+  e.preventDefault();
+  lpCancel();
+  if ($("#sheet").hidden) rowMenu(row);
+});
 
 function openClient(id, tab = "overview") {
   const c = id ? state.clients.find((x) => String(x.id) === String(id)) : null;
@@ -1061,7 +1198,7 @@ function renderClientDrawer() {
           ${d.steps.length ? `<button class="btn sm danger" type="button" data-action="stop-drip">Stop all</button>` : `<button class="btn sm" type="button" data-action="start-drip">Start auto follow-ups</button>`}</div>
         <div class="card-b">${d.steps.length ? `<div class="steps">${d.steps.slice(0, 12).map((s, i) => `
           <div class="step"><span class="badge">${esc(prettyDate(s.date || s.followup_date, state.tz))} · ${esc(s.time || s.followup_time || "")}</span>
-            <span class="tiny" style="flex:1">${esc(s.action || s.note || "")}${s.repeat_weekly ? " · weekly" : ""}</span>
+            <span class="tiny" style="flex:1">${s.source === "client" ? `<span class="badge webinar" title="Agreed on the call">Client asked</span> ` : ""}<strong style="font-weight:600">${esc(s.action || "")}</strong>${s.action && s.note ? "<br>" : ""}<span class="muted">${esc(s.note || "")}</span>${s.repeat_weekly ? " · weekly" : ""}</span>
             <button class="btn sm ghost" type="button" data-action="remove-step" data-i="${i}" title="Remove step" aria-label="Remove step">${ico("x", 14)}</button></div>`).join("")}</div>`
           : `<p class="tiny muted" style="margin:0">No automatic steps. “Start” adds daily → every few days → weekly follow-ups after the date above.</p>`}</div>
       </div>
@@ -1158,6 +1295,7 @@ function openCall(id) {
   box.hidden = false;
   document.body.style.overflow = "hidden";
   state.callOpen = c.id;
+  pushLayer("call");
 }
 function closeCall() {
   const box = $("#callView");
@@ -1165,6 +1303,7 @@ function closeCall() {
   box.innerHTML = "";
   state.callOpen = null;
   if (!state.drawer) document.body.style.overflow = "";
+  popLayer("call");
 }
 
 // =====================================================================
@@ -1389,6 +1528,9 @@ const ACTIONS = {
   },
   "open-call": (el) => openCall(el.dataset.id),
   "close-drawer": () => closeDrawer(),
+  "close-sheet": () => closeSheet(),
+  "client-calls": (el) => { if (state.callOpen) closeCall(); openClient(el.dataset.id, "calls"); },
+  "call-phone": (el) => { location.href = telLink(el.dataset.phone); },
   "client-tab": (el) => { state.drawer.tab = el.dataset.tab; renderClientDrawer(); },
   wa(el) {
     const c = state.clients.find((x) => String(x.id) === el.dataset.id);
@@ -1432,6 +1574,7 @@ const ACTIONS = {
     if (el.dataset.confirm !== "1") { el.dataset.confirm = "1"; el.textContent = "Tap again to delete"; return; }
     await db.deleteClient(+el.dataset.id);
     state.clients = state.clients.filter((c) => String(c.id) !== el.dataset.id);
+    closeSheet();
     closeDrawer();
     render();
     toast("Client deleted");
@@ -1595,6 +1738,8 @@ document.addEventListener("click", async (ev) => {
   if (!fn) return;
   if (el.tagName === "BUTTON" || el.dataset.action.startsWith("open") || el.dataset.action === "close-drawer") ev.preventDefault();
   ev.stopPropagation();
+  // a choice in the long-press menu closes the menu first (Delete asks for a second tap)
+  if (el.closest("#sheet") && el.dataset.action !== "delete-client") closeSheet();
   try {
     if (el.tagName === "BUTTON") el.disabled = el.dataset.action !== "delete-client" && el.dataset.action !== "delete-template" ? true : el.disabled;
     await fn(el);
@@ -1624,7 +1769,8 @@ document.addEventListener("change", (ev) => {
 
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
-  if (state.callOpen) closeCall();
+  if (!$("#sheet").hidden) closeSheet();
+  else if (state.callOpen) closeCall();
   else if (state.drawer) closeDrawer();
 });
 
@@ -1655,6 +1801,7 @@ function renderRec() {
   const box = $("#recPanel");
   const btn = $("#recBtn");
   btn.classList.toggle("live", rec.stage === "recording");
+  if (rec.stage === "setup") pushLayer("rec"); else popLayer("rec");
   if (rec.stage === "idle") { box.hidden = true; box.innerHTML = ""; return; }
   box.hidden = false;
   if (rec.stage === "setup") {

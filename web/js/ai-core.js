@@ -81,11 +81,16 @@ Return ONLY valid JSON with these keys:
   "conversation": [ { "speaker": "Me|Client", "text": "" } ],
   "crm_notes": "",                          // see format A
   "call_assessment": "",                    // see format B
-  "followup_chain": [ { "followup_date": "YYYY-MM-DD", "followup_time": "h:mm AM", "followup_action": "", "whatsapp_msg": "" } ],
+  "followup_chain": [ { "followup_date": "YYYY-MM-DD", "followup_time": "h:mm AM", "source": "client|crm", "followup_action": "", "note": "", "whatsapp_msg": "" } ],
   "webinar_time": ""
 }
 
-Follow-up rules: list EVERY agreed next step in time order, using the FINAL agreed time (ignore times that were proposed and rejected). Times are 12-hour like "3:00 PM". If a follow-up is needed but no time was said, use tomorrow 11:00 AM. If the client clearly refused, use an empty chain and "Cold". "whatsapp_msg" is a short (max 115 chars) natural Roman Urdu message from the consultant to the client; "followup_action" is 5-10 Roman Urdu words. ${webinar}
+Follow-up rules (act like a careful personal assistant who listened to the whole call):
+1. "source":"client" steps: EVERY date, day or time the client or the consultant mentioned for something to happen ("2 din baad call karein", "Friday ko documents bhejunga", "salary aane par 10 tareekh ko payment", "kal shaam CV bhejna", "agle hafte office aaunga") becomes its OWN step on that exact date/time. If only a day was said, pick a sensible time that day (11:00 AM; evening = 6:00 PM). Use the FINAL agreed time (ignore proposed-then-rejected times). Also add consultant promises ("main aap ko fees ki detail bhejta hun") with a time soon after the call.
+2. "source":"crm" step: the consultant's own sales follow-up strategy for this lead (e.g. a check-in call the next day for Hot/Good leads, 2-3 days for Average) — add one only if no client step already covers that period.
+3. Never put a step in the past. Times are 12-hour like "3:00 PM". If the client clearly refused, use an empty chain and "Cold".
+4. "followup_action": short English title (4-8 words), e.g. "Collect documents from client". "note": 1-2 English sentences on exactly what to do and the context from the call so the consultant remembers (who said what, amounts, documents). "whatsapp_msg": a short (max 115 chars) natural Roman Urdu message from the consultant to the client for that step.
+Sort all steps by date/time. ${webinar}
 
 FORMAT A — "crm_notes" (English, never invent anything; use \\n line breaks):
 Client Profile & Call Update – [Country & Visa Program]
@@ -99,7 +104,8 @@ Discussion Summary:
 
 Current Status: [stage]
 
-Next Follow-up: [next action and timing]
+Agreed Next Steps:
+• [date, time – what will happen – who asked for it] (one line per follow-up step, same as followup_chain)
 
 FORMAT B — "call_assessment" (English):
 Call Rating: X/10
@@ -212,8 +218,9 @@ export function formatResult(ai) {
     ? ai.conversation.map((t) => `${/^me$/i.test(t.speaker) ? "Me" : "Client"}: ${String(t.text || "").trim()}`).filter((l) => l.length > 8).join("\n")
     : String(ai.conversation || "");
   const chain = (Array.isArray(ai.followup_chain) ? ai.followup_chain : [])
-    .map((s) => ({ date: String(s.followup_date || "").trim(), time: String(s.followup_time || "").trim(), action: String(s.followup_action || "").trim(), whatsapp_msg: String(s.whatsapp_msg || "").trim() }))
-    .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date) && /^\d{1,2}:\d{2}\s?(AM|PM)$/i.test(s.time));
+    .map((s) => ({ date: String(s.followup_date || "").trim(), time: String(s.followup_time || "").trim(), action: String(s.followup_action || "").trim(), note: String(s.note || "").trim(), source: s.source === "client" ? "client" : "crm", whatsapp_msg: String(s.whatsapp_msg || "").trim() }))
+    .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s.date) && /^\d{1,2}:\d{2}\s?(AM|PM)$/i.test(s.time))
+    .sort((a, b) => (a.date + to24(a.time)).localeCompare(b.date + to24(b.time)));
   const q = String(ai.lead_quality || "").trim();
   return {
     meaningful: ai.is_meaningful_call !== false,
@@ -228,6 +235,13 @@ export function formatResult(ai) {
     chain,
     webinar_time: String(ai.webinar_time || "").trim(),
   };
+}
+
+function to24(t) {
+  const m = String(t).match(/^(\d{1,2}):(\d{2})\s?(AM|PM)$/i);
+  if (!m) return "99:99";
+  const h = (+m[1] % 12) + (/pm/i.test(m[3]) ? 12 : 0);
+  return String(h).padStart(2, "0") + ":" + m[2];
 }
 
 // ---------- what to save ----------
@@ -269,9 +283,10 @@ export function planSave({ r = {}, typed = null, clients = [], pinned = null, tz
     const [first, ...rest] = chain;
     Object.assign(fields, followupFields(first.date, first.time, tz), {
       whatsapp_msg: first.whatsapp_msg || "",
-      chained_next_steps: rest.map((s) => ({ date: s.date, time: s.time, action: s.action, whatsapp_msg: s.whatsapp_msg })),
+      chained_next_steps: rest.map((s) => ({ date: s.date, time: s.time, action: s.action, note: s.note, source: s.source, whatsapp_msg: s.whatsapp_msg })),
     });
-    if (first.action) fields.discussion_notes = `[Next Step] ${first.action}\n---\n${fields.discussion_notes || ""}`.slice(0, 4000);
+    const label = [first.action, first.note].filter(Boolean).join(" — ");
+    if (label) fields.discussion_notes = `[Next Step] ${label}\n---\n${fields.discussion_notes || ""}`.slice(0, 4000);
   }
   if (r.webinar_time && slots.includes(r.webinar_time)) fields.webinar_slot = r.webinar_time;
 

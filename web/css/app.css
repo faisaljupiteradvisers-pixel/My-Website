@@ -731,3 +731,26 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 .legal-links { margin-top: 4px; font-size: 12px; }
 .legal-links a { color: inherit; opacity: .85; }
 
+
+/* ---------- long-press menu (bottom sheet) ---------- */
+.backdrop.sheet-bd { z-index: 80; }
+.sheet { position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 81; max-width: 440px; margin: 0 auto; max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-pop); padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+  animation: sheet-up .22s cubic-bezier(.2,.8,.2,1); }
+@keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+.sheet-h { display: flex; align-items: center; gap: 10px; padding: 10px 12px 12px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.sheet-h strong { display: block; font-size: 15px; }
+.sheet-item { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 0 14px; border: 0; border-radius: 10px; background: none;
+  color: var(--text); font: 500 15px var(--font); text-align: left; cursor: pointer; }
+.sheet-item:hover, .sheet-item:active { background: var(--hover); }
+.sheet-item svg { color: var(--muted); flex: none; }
+.sheet-item.wa svg { color: var(--wa); }
+.sheet-item.danger, .sheet-item.danger svg { color: var(--red); }
+.sheet-item.cancel { justify-content: center; margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 10px 10px; color: var(--muted); }
+@media (min-width: 900px) { .sheet { bottom: auto; top: 50%; transform: translateY(-50%); animation: fade .15s ease-out; } }
+/* press feedback; no text selection / system menu on a long press */
+#page [data-action="open-client"], #page [data-action="open-call"] { transition: background-color .2s; }
+#page .pressing, #page tr.pressing td { background: color-mix(in srgb, var(--primary) 10%, var(--surface)) !important; }
+@media (hover: none) {
+  #page [data-action="open-client"], #page [data-action="open-call"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+}

@@ -86,7 +86,7 @@ export function nextStepFields(client, tz) {
       chain.push({ ...nxt, date: addDays(dateToZoned(at, tz).date, 7), time: nTime });
     }
     if (at.getTime() < nowMs - 60000) continue; // skip steps already in the past
-    const action = String(nxt.action || nxt.note || "").trim();
+    const action = [nxt.action, nxt.note].map((s) => String(s || "").trim()).filter(Boolean).join(" — ");
     const prev = String(client.discussion_notes || "").trim();
     const base = prev.startsWith("[Next Step]") ? prev.split("\n---\n").slice(1).join("\n---\n") : prev;
     return {
