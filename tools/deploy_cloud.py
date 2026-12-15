@@ -79,6 +79,10 @@ def main():
     if pf.exists() and pf.read_text(encoding="utf-8").strip():
         sec.append({"name": "PADDLE_WEBHOOK_SECRET", "value": pf.read_text(encoding="utf-8").strip()})
         print("Paddle webhook secret found")
+    sf = SECRETS_DIR / "paddle_sandbox_webhook_secret.txt"  # Paddle sandbox (test cards); admin test only
+    if sf.exists() and sf.read_text(encoding="utf-8").strip():
+        sec.append({"name": "PADDLE_SANDBOX_WEBHOOK_SECRET", "value": sf.read_text(encoding="utf-8").strip()})
+        print("Paddle sandbox webhook secret found")
     r = requests.post(f"{API}/secrets", headers=headers(), timeout=60, json=sec)
     if r.status_code >= 300:
         sys.exit(f"Setting secrets failed: HTTP {r.status_code} {r.text[:500]}")

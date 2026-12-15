@@ -6,11 +6,14 @@
 //   transaction.completed     -> record the payment, extend access to the end of the paid month
 //   subscription.created / .activated / .updated / .canceled / .past_due -> remember the subscription
 //
-// Secrets (Edge Function secrets, never in code): PADDLE_WEBHOOK_SECRET.
+// Secrets (Edge Function secrets, never in code): PADDLE_WEBHOOK_SECRET (live) and
+// PADDLE_SANDBOX_WEBHOOK_SECRET (Paddle sandbox = test cards, no real money).
+// A sandbox payment is only RECORDED (txn id "test:<id>") for the admin's own test; it never gives anyone access.
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const SECRET = Deno.env.get("PADDLE_WEBHOOK_SECRET") ?? "";
+const SANDBOX_SECRET = Deno.env.get("PADDLE_SANDBOX_WEBHOOK_SECRET") ?? "";
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
   auth: { persistSession: false },
 });
@@ -18,14 +21,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GRACE_MS = 24 * 3600 * 1000; // one extra day so a renewal a few hours late never locks anyone out
 
 /** Paddle-Signature: "ts=1700000000;h1=<hex hmac-sha256 of `${ts}:${rawBody}`>" */
-async function verified(raw: string, header: string | null): Promise<boolean> {
-  if (!SECRET || !header) return false;
+async function verified(raw: string, header: string | null, secret: string): Promise<boolean> {
+  if (!secret || !header) return false;
   const parts = Object.fromEntries(header.split(";").map((p) => p.split("=", 2) as [string, string]));
   const ts = Number(parts.ts);
   const sigs = header.split(";").filter((p) => p.startsWith("h1=")).map((p) => p.slice(3));
   if (!ts || !sigs.length) return false;
   if (Math.abs(Date.now() / 1000 - ts) > 300) return false; // replayed / very old message
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${ts}:${raw}`)));
   const hex = Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
   return sigs.some((s) => s.length === hex.length && [...s].reduce((d, c, i) => d | (c.charCodeAt(0) ^ hex.charCodeAt(i)), 0) === 0);
@@ -86,6 +89,22 @@ async function onPaid(d: any) {
   console.log("payment", d.id, "user", userId, "access until", until);
 }
 
+/** Sandbox (test card): record it so the admin can see the whole chain works. Admin only, no access change. */
+async function onTestPaid(d: any) {
+  const userId = d?.custom_data?.user_id;
+  if (typeof userId !== "string" || !UUID.test(userId)) { console.error("test payment without user", d?.id); return; }
+  const { data: p } = await db.from("profiles").select("role").eq("id", userId).maybeSingle();
+  if (p?.role !== "admin") { console.warn("test payment ignored: not the admin", d?.id); return; }
+  const total = Number(d?.details?.totals?.grand_total ?? d?.details?.totals?.total ?? 0);
+  const { error } = await db.from("payments").upsert({
+    user_id: userId, provider: "paddle_sandbox", provider_txn_id: `test:${d.id}`,
+    amount: total ? total / 100 : null, currency: d.currency_code ?? null, status: "test",
+    period_start: d?.billing_period?.starts_at ?? null, period_end: d?.billing_period?.ends_at ?? null,
+  }, { onConflict: "provider_txn_id", ignoreDuplicates: true });
+  if (error) throw error;
+  console.log("test payment recorded", d.id);
+}
+
 async function onSubscription(d: any) {
   const userId = await userFor(d);
   if (userId && d?.id) await rememberSubscription(d.id, userId, d);
@@ -94,11 +113,18 @@ async function onSubscription(d: any) {
 Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("FollowFK Paddle webhook", { status: 200 });
   const raw = await req.text();
-  if (!(await verified(raw, req.headers.get("paddle-signature")))) return new Response("bad signature", { status: 401 });
+  const sig = req.headers.get("paddle-signature");
+  const live = await verified(raw, sig, SECRET);
+  const sandbox = !live && (await verified(raw, sig, SANDBOX_SECRET));
+  if (!live && !sandbox) return new Response("bad signature", { status: 401 });
   let ev: any;
   try { ev = JSON.parse(raw); } catch { return new Response("bad json", { status: 400 }); }
   try {
     const t = String(ev?.event_type ?? "");
+    if (sandbox) {
+      if (t === "transaction.completed") await onTestPaid(ev.data);
+      return Response.json({ ok: true, test: true });
+    }
     if (t === "transaction.completed") await onPaid(ev.data);
     else if (t.startsWith("subscription.")) await onSubscription(ev.data);
     return Response.json({ ok: true });

@@ -18,8 +18,13 @@ export function priceLabel(cfg) {
   return `$${Number.isInteger(n) ? n : n.toFixed(2)} / month`;
 }
 
+let loadedEnv = "";
 function loadPaddle(cfg) {
+  const env = cfg.paddle_env === "production" ? "production" : "sandbox";
+  // Paddle.js can be set up for one mode per page load
+  if (loading && loadedEnv !== env) return Promise.reject(new Error("Reload the page to switch between test and live payment."));
   if (loading) return loading;
+  loadedEnv = env;
   loading = new Promise((resolve, reject) => {
     const s = document.createElement("script");
     s.src = PADDLE_JS;
@@ -27,7 +32,7 @@ function loadPaddle(cfg) {
     s.onload = () => {
       try {
         const P = window.Paddle;
-        if (cfg.paddle_env !== "production") P.Environment.set("sandbox");
+        if (env !== "production") P.Environment.set("sandbox");
         P.Initialize({ token: cfg.paddle_client_token, eventCallback: (e) => listeners.forEach((fn) => fn(e)) });
         resolve(P);
       } catch (e) { loading = null; reject(e); }
@@ -36,6 +41,11 @@ function loadPaddle(cfg) {
     document.head.appendChild(s);
   });
   return loading;
+}
+
+/** Admin only: the same checkout in Paddle's sandbox (test cards, no real money). */
+export function testConfig(test) {
+  return { billing_enabled: true, paddle_env: "sandbox", paddle_client_token: test.token, paddle_price_id: test.priceId };
 }
 
 /** Opens Paddle's checkout over the page. onPaid runs when Paddle says the card payment went through. */

@@ -1,4 +1,4 @@
-import { DEFAULT_TZ, VAPID_PUBLIC_KEY } from "./config.js";
+import { DEFAULT_TZ, VAPID_PUBLIC_KEY, PADDLE_TEST } from "./config.js";
 import * as db from "./data.js";
 import {
   esc, $, $all, toast, normalizePhone, isLinkedPhone, displayPhone, waLink, telLink, initials,
@@ -917,6 +917,8 @@ function viewAdmin() {
         </div>
         <label>Card payment<select name="billing_enabled"><option value="0" ${!c.billing_enabled ? "selected" : ""}>Off</option><option value="1" ${c.billing_enabled ? "selected" : ""}>On (users see "Pay by card")</option></select></label>
         <div class="row"><span class="tiny muted">The webhook secret is set on the server, not here.</span><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>
+        <div class="row" style="border-top:1px solid var(--border);padding-top:12px"><span class="tiny muted" style="flex:1">Test the whole payment with Paddle's test card <b class="num">4242 4242 4242 4242</b>, any future date, CVC <b class="num">100</b>. No real money; only you see this.</span>
+          <button class="btn" type="button" data-action="pay-test">${ico("check", 15)}Test checkout</button></div>
       </div>
     </form>
     <div class="card">
@@ -1699,6 +1701,24 @@ const ACTIONS = {
   },
   async "copy-text"(el) {
     try { await navigator.clipboard.writeText(el.dataset.text); toast("Copied"); } catch (_) { toast(el.dataset.text); }
+  },
+  async "pay-test"() {
+    if (state.profile.role !== "admin") return;
+    const since = new Date().toISOString();
+    await billing.openCheckout({
+      cfg: billing.testConfig(PADDLE_TEST), user: state.user, profile: state.profile,
+      onPaid: async () => {
+        toast("Test payment done · waiting for the server…");
+        for (let i = 0; i < 15; i++) {
+          await new Promise((r) => setTimeout(r, 4000));
+          const rows = await db.adminListPayments().catch(() => []);
+          if (rows.some((p) => String(p.provider_txn_id || "").startsWith("test:") && p.created_at >= since)) {
+            toast("Test passed: the server received and saved the payment."); loadAdmin(); return;
+          }
+        }
+        toast("Paddle took the test payment, but the server has not saved it yet. Check the webhook.", true);
+      },
+    });
   },
   async "admin-status"(el) {
     await db.adminUpdateUser(el.dataset.id, el.dataset.status, null);
