@@ -300,6 +300,7 @@ async function livePoll() {
       }
       live.jobs.set(j.id, j.status);
     }
+    paintRecStatus(devs.data || []);
     const el = $("#liveStrip");
     el.innerHTML = lines.map((x) => `<div class="ls-row">${x}</div>`).join("");
     el.hidden = !lines.length;
@@ -311,6 +312,32 @@ async function livePoll() {
     }
   } catch (_) { /* offline: try again next time */ }
   finally { live.busy = false; }
+}
+/** Top bar: is each recorder (PC / phone) on right now? A recorder reports in every few minutes;
+ *  no report for a while = off (closed, PC asleep or no internet). */
+function paintRecStatus(devs) {
+  const box = $("#recStatus");
+  if (!box) return;
+  const now = Date.now();
+  const latest = new Map(); // newest device per kind
+  for (const d of devs) {
+    const kind = d.platform === "android" ? "Phone" : "PC";
+    const prev = latest.get(kind);
+    if (!prev || new Date(d.last_seen_at) > new Date(prev.last_seen_at)) latest.set(kind, d);
+  }
+  const chips = [...latest.entries()].sort(([a], [b]) => (a === "PC" ? -1 : 1)).map(([kind, d]) => {
+    const age = (now - new Date(d.last_seen_at).getTime()) / 60000;
+    const l = (d.setup || {}).live || {};
+    const recording = l.state === "recording" && l.at && now - new Date(l.at).getTime() < 3 * 3600e3;
+    const on = recording || age < (kind === "PC" ? 20 : 45);
+    const st = recording ? "rec" : on ? "on" : "off";
+    const word = recording ? "Recording" : on ? "on" : "off";
+    const tip = recording ? `${kind} recorder is recording a call now` : on ? `${kind} recorder is working · checked ${ago(d.last_seen_at)}`
+      : `${kind} recorder has not reported since ${ago(d.last_seen_at)}: open it, or check the internet`;
+    return `<span class="rs ${st}" title="${esc(tip)}"><i></i><span class="rs-k">${kind}</span><span class="rs-w"> ${recording ? word : "recorder " + word}</span></span>`;
+  });
+  box.innerHTML = chips.join("");
+  box.hidden = !chips.length;
 }
 setInterval(livePoll, 4000);
 setInterval(() => document.querySelectorAll("#liveStrip .ls-time").forEach((t) => (t.textContent = liveSince(t.dataset.since))), 1000);

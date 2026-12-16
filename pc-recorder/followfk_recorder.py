@@ -33,7 +33,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -422,7 +422,7 @@ def call_window_title() -> str:
         low = t.lower()
         if "followfk" in low or "callscribe" in low:
             continue
-        # browser tabs ("… video call tutorial - Google Chrome") are not calls; browsers are found via the mic
+        # browser tabs ("â€¦ video call tutorial - Google Chrome") are not calls; browsers are found via the mic
         if any(b in low for b in ("google chrome", "microsoft edge", "mozilla firefox", "brave", "opera", "youtube")):
             continue
         if any(w in low for w in ("voice call", "video call", "audio call", "whatsapp call")):
@@ -434,7 +434,7 @@ def whatsapp_window_name() -> str:
     """WhatsApp's call window title is usually the contact's name."""
     found = [t for t in _window_titles() if any(k in t.lower() for k in ("voice call", "video call", "audio call", "calling")) and "followfk" not in t.lower()]
     for t in found:
-        for sep in (" - ", " | ", " – "):
+        for sep in (" - ", " | ", " â€“ "):
             t = t.split(sep)[0]
         t = t.replace("Voice call", "").replace("Video call", "").replace("WhatsApp", "").strip(" -:|")
         if 2 <= len(t) <= 40:
@@ -605,7 +605,7 @@ class Engine:
     def __init__(self, ui_update):
         self.rec = Recorder()
         self.ui_update = ui_update
-        self.status = "Starting…"
+        self.status = "Startingâ€¦"
         self.service_on = True
         self.last_error = ""
         self.manual = False
@@ -636,7 +636,7 @@ class Engine:
                 self.manual = True
                 self.rec.start("Manual recording")
                 self._live("recording", source="Manual recording", since=datetime.now(timezone.utc).isoformat(), who="")
-                self._set("Recording (manual)… press Stop when the call ends")
+                self._set("Recording (manual)â€¦ press Stop when the call ends")
             except Exception as e:
                 self.manual = False
                 self._set(f"Could not start recording: {e}")
@@ -652,7 +652,7 @@ class Engine:
             self._wake.set()
         else:
             self._live("idle", note="too short or silent: not saved")
-        self._set("Waiting for a call…")
+        self._set("Waiting for a callâ€¦")
 
     def _watch(self):
         on, off = 0, 0
@@ -688,7 +688,7 @@ class Engine:
                         try:
                             self.rec.start(src)
                             self._live("recording", source=src, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
-                            self._set(f"Recording {src} call…")
+                            self._set(f"Recording {src} callâ€¦")
                         except Exception as e:
                             self.last_error = f"Recording could not start: {e}"
                             log(self.last_error); time.sleep(5)
@@ -705,7 +705,7 @@ class Engine:
                         if off >= 3:
                             self._finish(); off = 0
                     elif not self.status.startswith("Waiting"):
-                        self._set("Waiting for a call…")
+                        self._set("Waiting for a callâ€¦")
             except Exception as e:
                 log("watch error: " + repr(e))
             time.sleep(1.0)
@@ -720,7 +720,7 @@ class Engine:
                 if cloud.logged_in() and self.service_on:
                     for meta_f in self.pending():
                         self._upload_one(meta_f)
-                    if time.time() - last_beat > 900:
+                    if time.time() - last_beat > 300:  # the CRM shows "PC recorder on" from this
                         self._beat(); last_beat = time.time()
             except Exception as e:
                 log("upload loop: " + repr(e))
@@ -862,6 +862,87 @@ def set_autostart(on: bool):
                 winreg.DeleteValue(k, APP_NAME)
             except OSError:
                 pass
+    set_watchdog(on)
+
+
+# If the recorder ever stops (crash, Windows closed it, ...), a Windows task starts it again within
+# 10 minutes. A second copy exits at once (single instance), so the task does nothing while it runs.
+WATCHDOG_TASK = "FollowFK Recorder keep-alive"
+
+
+def _task_xml() -> str:
+    """Every 10 minutes, also on battery, never stopped after 72 h or when the charger is pulled out."""
+    from xml.sax.saxutils import escape
+    if getattr(sys, "frozen", False):
+        cmd, args = sys.executable, "--background"
+    else:
+        cmd, args = sys.executable.replace("python.exe", "pythonw.exe"), f'"{Path(__file__).resolve()}" --background'
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts the FollowFK call recorder again if it ever stops.</Description></RegistrationInfo>
+  <Triggers>
+    <TimeTrigger><Repetition><Interval>PT10M</Interval></Repetition><StartBoundary>2026-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{escape(cmd)}</Command><Arguments>{escape(args)}</Arguments></Exec></Actions>
+</Task>"""
+
+
+def set_watchdog(on: bool):
+    import subprocess
+    import tempfile
+    try:
+        if on:
+            xml = Path(tempfile.gettempdir()) / "followfk_keepalive.xml"
+            xml.write_text(_task_xml(), encoding="utf-16")
+            args = ["schtasks", "/Create", "/F", "/TN", WATCHDOG_TASK, "/XML", str(xml)]
+        else:
+            args = ["schtasks", "/Delete", "/F", "/TN", WATCHDOG_TASK]
+        r = subprocess.run(args, capture_output=True, text=True, timeout=30, creationflags=0x08000000)  # no window
+        if on and r.returncode != 0:
+            log("keep-alive task could not be set: " + (r.stderr or r.stdout).strip()[:200])
+        if on:
+            xml.unlink(missing_ok=True)
+    except Exception as e:
+        log("keep-alive task: " + repr(e))
+
+
+def watchdog_ok() -> bool:
+    """True when the keep-alive task exists with the battery-safe settings (1.2.4 first made it without)."""
+    import subprocess
+    try:
+        r = subprocess.run(["schtasks", "/Query", "/TN", WATCHDOG_TASK, "/XML"], capture_output=True, text=True,
+                           timeout=30, creationflags=0x08000000)
+        return r.returncode == 0 and "<DisallowStartIfOnBatteries>false" in r.stdout
+    except Exception:
+        return False
+
+
+def log_crashes():
+    """Write every unexpected error to the log file, so a silent stop can be explained."""
+    def hook(kind):
+        def f(*a):
+            try:
+                if kind == "thread":
+                    a = (a[0].exc_type, a[0].exc_value, a[0].exc_traceback)
+                log(f"CRASH ({kind}): " + "".join(traceback.format_exception(*a))[-1500:])
+            except Exception:
+                pass
+        return f
+    sys.excepthook = hook("main")
+    threading.excepthook = hook("thread")
+    import atexit
+    atexit.register(lambda: log("Recorder stopped"))
 
 
 # ----------------------------------------------------------------------------- window
@@ -875,6 +956,7 @@ class App:
         self.root.minsize(400, 460)
         self.root.configure(bg=self.BG)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        self.root.report_callback_exception = lambda *a: log("CRASH (window): " + "".join(traceback.format_exception(*a))[-1500:])
         self.engine = Engine(lambda: self.root.after(0, self.refresh))
         self.frame = None
         self._listen_single_instance()
@@ -938,11 +1020,11 @@ class App:
         email = ttk.Entry(f, font=("Segoe UI", 11)); email.pack(fill="x", pady=(2, 10), ipady=4)
         email.insert(0, load_state().get("email", ""))
         self.label(f, "Password", 9, self.MUTED)
-        pw = ttk.Entry(f, font=("Segoe UI", 11), show="•"); pw.pack(fill="x", pady=(2, 12), ipady=4)
+        pw = ttk.Entry(f, font=("Segoe UI", 11), show="â€¢"); pw.pack(fill="x", pady=(2, 12), ipady=4)
         msg = self.label(f, "", 9, self.RED)
 
         def go():
-            msg.config(text="Logging in…", fg=self.MUTED)
+            msg.config(text="Logging inâ€¦", fg=self.MUTED)
             self.root.update()
             try:
                 cloud.sign_in(email.get().strip(), pw.get())
@@ -952,7 +1034,7 @@ class App:
                 self.render()
                 from tkinter import messagebox
                 messagebox.showinfo(APP_NAME, "Done! The recorder now works quietly in the background and starts with Windows.\n\n"
-                                    "During a call your FollowFK CRM shows \"Recording…\", and the AI notes open there by themselves.")
+                                    "During a call your FollowFK CRM shows \"Recordingâ€¦\", and the AI notes open there by themselves.")
                 self.root.withdraw()
                 os.startfile(WEB_APP)
             except Exception as e:
@@ -966,7 +1048,7 @@ class App:
     def home(self):
         f = self.clear()
         self.label(f, "FollowFK Recorder", 16, bold=True)
-        self.label(f, f"{load_state().get('email', '')} · v{VERSION}", 9, self.MUTED)
+        self.label(f, f"{load_state().get('email', '')} Â· v{VERSION}", 9, self.MUTED)
         card = tk.Frame(f, bg="#ffffff", padx=16, pady=14, highlightthickness=1, highlightbackground="#e7e6ef")
         card.pack(fill="x", pady=14)
         self.st_title = self.label(card, "", 13, bold=True)
@@ -1005,7 +1087,7 @@ class App:
         q = len(e.pending())
         if e.rec.active:
             secs = int(time.time() - e.rec.started)
-            self.st_title.config(text=f"● Recording {secs // 60:02d}:{secs % 60:02d}", fg=self.RED)
+            self.st_title.config(text=f"â— Recording {secs // 60:02d}:{secs % 60:02d}", fg=self.RED)
             who = f" with {e.rec.name_hint}" if e.rec.name_hint else ""
             self.st_text.config(text=f"{e.rec.source}{who}. Stops by itself when the call ends.")
         else:
@@ -1045,7 +1127,12 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    log_crashes()
     log(f"{APP_NAME} {VERSION} started")
+    # users who logged in with an older version get the keep-alive task now
+    if cloud.logged_in() and autostart_enabled() and not watchdog_ok():
+        set_watchdog(True)
+        log("keep-alive task set (restarts the recorder if it ever stops)")
     App(background).run()
 
 
