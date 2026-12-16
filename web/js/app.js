@@ -386,6 +386,9 @@ function route() {
     setTimeout(open, 0);
   }
   let r = (location.hash.match(/^#\/(\w+)/) || [])[1] || "dashboard";
+  const fu = location.hash.match(/^#\/followups\/(\w+)/);
+  if (fu) state.fuTab = fu[1];
+  if (r !== state.route) exitSelect();
   if (!TITLES[r] || (r === "admin" && state.profile.role !== "admin")) r = "dashboard";
   state.route = r;
   $("#pageTitle").textContent = TITLES[r];
@@ -402,6 +405,7 @@ function render() {
   const page = $("#page");
   const view = { dashboard: viewDashboard, followups: viewFollowups, clients: viewClients, calls: viewCalls, apps: viewApps, settings: viewSettings, admin: viewAdmin }[state.route];
   page.innerHTML = noticeBanner() + view();
+  paintSelection();
   if (state.route === "admin") loadAdmin();
   if (state.route === "settings") fillSettingsPay();
 }
@@ -476,9 +480,9 @@ function viewDashboard() {
       <span style="flex:1"><strong style="font-weight:500">Connect your Gemini key</strong><br><span class="tiny muted">Call notes and automatic follow-up times are written with your own free Gemini key. It takes about a minute.</span></span>
       <span class="btn sm">Set up</span></a>` : ""}
     <div class="stats">
-      <a class="stat c1" href="#/followups"><span class="si">${ico("clock", 16)}</span><span class="label">Due today</span><span class="value">${todayList.length}</span><span class="sub">${left} still open</span></a>
-      <a class="stat c2 ${overdue.length ? "alert" : ""}" href="#/followups"><span class="si">${ico("bell", 16)}</span><span class="label">Missed</span><span class="value">${overdue.length}</span><span class="sub">past their time</span></a>
-      <a class="stat c3" href="#/followups"><span class="si">${ico("arrow", 16)}</span><span class="label">Next 7 days</span><span class="value">${week.length}</span><span class="sub">scheduled</span></a>
+      <a class="stat c1" href="#/followups/today"><span class="si">${ico("clock", 16)}</span><span class="label">Due today</span><span class="value">${todayList.length}</span><span class="sub">${left} still open</span></a>
+      <a class="stat c2 ${overdue.length ? "alert" : ""}" href="#/followups/missed"><span class="si">${ico("bell", 16)}</span><span class="label">Missed</span><span class="value">${overdue.length}</span><span class="sub">past their time</span></a>
+      <a class="stat c3" href="#/followups/upcoming"><span class="si">${ico("arrow", 16)}</span><span class="label">Next 7 days</span><span class="value">${week.length}</span><span class="sub">scheduled</span></a>
       <a class="stat c4" href="#/clients"><span class="si">${ico("users", 16)}</span><span class="label">Clients</span><span class="value">${state.clients.length}</span><span class="sub">${state.clients.filter((c) => c.lead_quality === "Hot" || c.lead_quality === "Good").length} hot or good</span></a>
       <a class="stat c5" href="#/calls"><span class="si">${ico("phone", 16)}</span><span class="label">Calls</span><span class="value">${callsWeek.length}</span><span class="sub">last 7 days</span></a>
     </div>
@@ -497,25 +501,38 @@ function viewDashboard() {
     </div>`;
 }
 
+/** Follow-ups page in separate lists: Today · Pending (missed) · Upcoming · Done today. */
 function viewFollowups() {
   const tz = state.tz;
   const today = todayIn(tz);
   const now = Date.now();
   const pend = pendingWithTime().sort(sortByAt);
-  const groups = [
-    ["Missed", pend.filter((c) => new Date(c.followup_at).getTime() < now && c.followup_date !== today)],
-    ["Today", pend.filter((c) => c.followup_date === today)],
-    ["Tomorrow", pend.filter((c) => c.followup_date === addDays(today, 1))],
-    ["This week", pend.filter((c) => c.followup_date > addDays(today, 1) && c.followup_date <= addDays(today, 7))],
-    ["Later", pend.filter((c) => c.followup_date > addDays(today, 7))],
-    ["Reminded / done today", state.clients.filter((c) => c.status === "Done" && c.followup_date === today).sort(sortByAt)],
-  ].filter(([, l]) => l.length);
+  const lists = {
+    today: pend.filter((c) => c.followup_date === today),
+    missed: pend.filter((c) => new Date(c.followup_at).getTime() < now && c.followup_date !== today),
+    upcoming: pend.filter((c) => c.followup_date > today),
+    done: state.clients.filter((c) => c.status === "Done" && c.followup_date === today).sort(sortByAt),
+  };
+  if (!lists[state.fuTab]) state.fuTab = lists.today.length || !lists.missed.length ? "today" : "missed";
+  const tab = state.fuTab;
+  const tabBtn = (k, label) => `<button type="button" class="seg-btn ${tab === k ? "active" : ""} ${k === "missed" && lists.missed.length ? "alert" : ""}" data-action="fu-tab" data-tab="${k}">${label}<span class="n">${lists[k].length}</span></button>`;
+  let body;
+  if (tab === "upcoming") {
+    const groups = [
+      ["Tomorrow", lists.upcoming.filter((c) => c.followup_date === addDays(today, 1)), false],
+      ["This week", lists.upcoming.filter((c) => c.followup_date > addDays(today, 1) && c.followup_date <= addDays(today, 7)), true],
+      ["Later", lists.upcoming.filter((c) => c.followup_date > addDays(today, 7)), true],
+    ].filter(([, l]) => l.length);
+    body = groups.map(([title, list, showDate]) => `<div class="group-title">${esc(title)}<span class="n">${list.length}</span></div>${list.map((c) => followupRow(c, { showDate })).join("")}`).join("");
+  } else {
+    body = lists[tab].map((c) => followupRow(c, { showDate: tab === "missed" })).join("");
+  }
+  const empty = { today: "Nothing due today.", missed: "No missed follow-ups. Well done!", upcoming: "Nothing scheduled after today.", done: "Nothing marked done today yet." }[tab];
   const noDate = state.clients.filter((c) => c.status === "Pending" && !c.followup_at).length;
   return `
-    <div class="card">${
-      groups.map(([title, list]) => `<div class="group-title ${title === "Missed" ? "alert" : ""}">${esc(title)}<span class="n">${list.length}</span></div>${list.map((c) => followupRow(c, { showDate: title !== "Today" && title !== "Tomorrow" })).join("")}`).join("") ||
-      `<div class="empty">No follow-ups scheduled.</div>`
-    }</div>
+    <div class="seg fu-tabs">${tabBtn("today", "Today")}${tabBtn("missed", "Pending")}${tabBtn("upcoming", "Upcoming")}${tabBtn("done", "Done today")}</div>
+    <p class="tiny muted fu-hint">Tip: press and hold a follow-up → <b>Select</b> to tick several and mark them done together.</p>
+    <div class="card">${body || `<div class="empty">${empty}</div>`}</div>
     ${noDate ? `<p class="tiny muted">${noDate} pending client(s) have no follow-up time yet — open them from <a href="#/clients">Clients</a> to schedule.</p>` : ""}`;
 }
 
@@ -1009,6 +1026,7 @@ function histSync() {
 }
 const LAYER_CLOSERS = {
   sheet: () => closeSheet(),
+  select: () => exitSelect(),
   call: () => closeCall(),
   drawer: () => closeDrawer(),
   rec: () => { if (rec.stage === "setup") { rec.stage = "idle"; rec.client = null; renderRec(); } },
@@ -1067,6 +1085,7 @@ function rowMenu(row) {
   const id = client && client.id;
   openSheet(`
     <div class="sheet-h">${avatar(name)}<div style="min-width:0"><strong class="clip">${esc(name)}</strong><span class="tiny muted">${esc(displayPhone(phone))}</span></div></div>
+    ${client && !call ? item("check", "Select (tick several)", `data-action="select" data-id="${id}"`, "primary") : ""}
     ${call ? item("notes", "Open call notes", `data-action="open-call" data-id="${call.id}"`) : ""}
     ${client ? item("user", "Details / edit", `data-action="open-client" data-id="${id}"`) : ""}
     ${client && !call ? item("notes", "Full call notes", `data-action="full-notes" data-id="${id}"`) : ""}
@@ -1082,6 +1101,52 @@ function rowMenu(row) {
     <button type="button" class="sheet-item cancel" data-action="close-sheet"><span>Cancel</span></button>`);
 }
 
+// ---------- select several follow-ups / clients (long press → Select) ----------
+function startSelect(id) {
+  state.select = new Set(id ? [String(id)] : []);
+  pushLayer("select");
+  paintSelection();
+}
+function exitSelect() {
+  if (!state.select) return;
+  state.select = null;
+  popLayer("select");
+  paintSelection();
+}
+function paintSelection() {
+  const on = !!state.select;
+  document.body.classList.toggle("selecting", on);
+  $all('#page [data-action="open-client"]').forEach((r) => r.classList.toggle("sel", on && state.select.has(r.dataset.id)));
+  const bar = $("#selBar");
+  if (!bar) return;
+  if (!on) { bar.hidden = true; bar.innerHTML = ""; return; }
+  const n = state.select.size;
+  bar.hidden = false;
+  bar.innerHTML = `
+    <button class="btn icon ghost" type="button" data-action="sel-cancel" title="Cancel" aria-label="Cancel">${ico("x", 18)}</button>
+    <span class="sel-count"><strong class="num">${n}</strong> selected</span>
+    <span class="spacer"></span>
+    <button class="btn sm" type="button" data-action="sel-all">All</button>
+    <button class="btn sm" type="button" data-action="sel-snooze" ${n ? "" : "disabled"}>+1 day</button>
+    <button class="btn sm primary" type="button" data-action="sel-done" ${n ? "" : "disabled"}>${ico("check", 14)}Mark done</button>`;
+}
+function toggleSelect(id) {
+  if (state.select.has(id)) state.select.delete(id); else state.select.add(id);
+  paintSelection();
+}
+/** Runs one change on every selected pending client, one after another. */
+async function bulkUpdate(fieldsFor, doneMsg) {
+  const list = state.clients.filter((c) => state.select.has(String(c.id)) && c.status === "Pending");
+  if (!list.length) { toast("None of the selected follow-ups is pending", true); return; }
+  let ok = 0;
+  for (const c of list) {
+    try { replaceClient(await db.updateClient(c.id, fieldsFor(c))); ok++; } catch (e) { console.warn("bulk update", c.id, e); }
+  }
+  exitSelect();
+  render();
+  toast(ok === list.length ? doneMsg(ok) : `${ok} of ${list.length} updated · check your internet and try the rest again`, ok !== list.length);
+}
+
 const LP = { timer: 0, x: 0, y: 0, fired: false, el: null };
 const LP_ROWS = '#page [data-action="open-client"], #page [data-action="open-call"]';
 function lpCancel() {
@@ -1093,7 +1158,7 @@ document.addEventListener("touchstart", (e) => {
   lpCancel();
   LP.fired = false;
   const row = e.target.closest(LP_ROWS);
-  if (!row || e.touches.length > 1 || e.target.closest("button, a, input, select, textarea")) return;
+  if (!row || state.select || e.touches.length > 1 || e.target.closest("button, a, input, select, textarea")) return;
   LP.x = e.touches[0].clientX; LP.y = e.touches[0].clientY; LP.el = row;
   row.classList.add("pressing");
   LP.timer = setTimeout(() => {
@@ -1118,7 +1183,7 @@ document.addEventListener("contextmenu", (e) => {
   if (!row) return;
   e.preventDefault();
   lpCancel();
-  if ($("#sheet").hidden) rowMenu(row);
+  if ($("#sheet").hidden && !state.select) rowMenu(row);
 });
 
 function openClient(id, tab = "overview") {
@@ -1531,6 +1596,21 @@ const ACTIONS = {
   "open-call": (el) => openCall(el.dataset.id),
   "close-drawer": () => closeDrawer(),
   "close-sheet": () => closeSheet(),
+  select: (el) => startSelect(el.dataset.id),
+  "sel-cancel": () => exitSelect(),
+  "sel-all": () => {
+    const ids = [...new Set($all('#page [data-action="open-client"]').map((r) => r.dataset.id))];
+    const all = ids.length && ids.every((id) => state.select.has(id));
+    state.select = new Set(all ? [] : ids);
+    paintSelection();
+  },
+  "sel-done": () => bulkUpdate((c) => db.nextStepFields(c, state.tz), (n) => `${n} follow-up${n === 1 ? "" : "s"} marked done`),
+  "sel-snooze": () => bulkUpdate((c) => {
+    const base = c.followup_date && c.followup_date >= todayIn(state.tz) ? c.followup_date : todayIn(state.tz);
+    return db.followupFields(addDays(base, 1), c.followup_time || "11:00 AM", state.tz);
+  }, (n) => `${n} follow-up${n === 1 ? "" : "s"} moved to the next day`),
+  // switching tab clears the ticks, so "Mark done" never hits rows hidden in another tab
+  "fu-tab": (el) => { state.fuTab = el.dataset.tab; if (state.select) state.select = new Set(); history.replaceState(history.state, "", `#/followups/${el.dataset.tab}`); render(); },
   "client-calls": (el) => { if (state.callOpen) closeCall(); openClient(el.dataset.id, "calls"); },
   "call-phone": (el) => { location.href = telLink(el.dataset.phone); },
   "client-tab": (el) => { state.drawer.tab = el.dataset.tab; renderClientDrawer(); },
@@ -1754,6 +1834,12 @@ function keepFormAndRerender() {
 document.addEventListener("click", async (ev) => {
   const el = ev.target.closest("[data-action]");
   if (!el) return;
+  // while selecting, a tap on a follow-up / client ticks it instead of opening it
+  if (state.select && el.dataset.action === "open-client" && el.closest("#page")) {
+    ev.preventDefault(); ev.stopPropagation();
+    toggleSelect(el.dataset.id);
+    return;
+  }
   const fn = ACTIONS[el.dataset.action];
   if (!fn) return;
   if (el.tagName === "BUTTON" || el.dataset.action.startsWith("open") || el.dataset.action === "close-drawer") ev.preventDefault();
@@ -1791,6 +1877,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
   if (!$("#sheet").hidden) closeSheet();
   else if (state.callOpen) closeCall();
+  else if (state.select && !state.drawer) exitSelect();
   else if (state.drawer) closeDrawer();
 });
 

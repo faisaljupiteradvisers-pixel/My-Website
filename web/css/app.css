@@ -754,3 +754,34 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 @media (hover: none) {
   #page [data-action="open-client"], #page [data-action="open-call"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 }
+
+/* ---------- Follow-ups: separate lists (Today · Pending · Upcoming · Done today) ---------- */
+.seg.fu-tabs { grid-template-columns: repeat(4, 1fr); margin-bottom: 10px; }
+.fu-tabs .seg-btn { height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; padding: 0 6px; }
+.fu-tabs .seg-btn .n { font-size: 11.5px; font-weight: 600; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: inline-grid; place-items: center;
+  background: var(--surface-2); color: var(--muted); font-variant-numeric: tabular-nums; }
+.fu-tabs .seg-btn.active .n { background: var(--primary-soft); color: var(--primary); }
+.fu-tabs .seg-btn.alert .n { background: var(--red-soft); color: var(--red); }
+.fu-hint { margin: 0 2px 10px; }
+@media (max-width: 420px) { .fu-tabs .seg-btn { font-size: 12px; gap: 4px; } .fu-tabs .seg-btn .n { min-width: 18px; height: 18px; padding: 0 4px; } }
+
+/* ---------- select several follow-ups ---------- */
+.selecting #page .item[data-action="open-client"] .actions { display: none; }
+.selecting #page .item[data-action="open-client"]::before,
+.selecting #page tr[data-action="open-client"] td:first-child::before {
+  content: ""; flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface);
+  box-sizing: border-box; transition: background .12s, border-color .12s; }
+.selecting #page tr[data-action="open-client"] td:first-child::before { display: inline-block; vertical-align: middle; margin-right: 10px; }
+.selecting #page [data-action="open-client"].sel { background: color-mix(in srgb, var(--primary) 9%, var(--surface)); }
+.selecting #page [data-action="open-client"].sel td { background: color-mix(in srgb, var(--primary) 9%, var(--surface)); }
+.selecting #page .item[data-action="open-client"].sel::before,
+.selecting #page tr[data-action="open-client"].sel td:first-child::before {
+  border-color: var(--primary); background: var(--primary) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 14px no-repeat; }
+.selecting #page .item:hover { transform: none; }
+.selecting #page { padding-bottom: 90px; }
+.sel-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 20px; z-index: 35; width: min(560px, calc(100% - 16px));
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: var(--shadow-pop); animation: sheet-up .2s cubic-bezier(.2,.8,.2,1); }
+.sel-bar .sel-count { font-size: 14px; color: var(--muted); white-space: nowrap; }
+.sel-bar .sel-count strong { color: var(--text); font-size: 16px; }
+@media (max-width: 820px) { .sel-bar { bottom: calc(70px + env(safe-area-inset-bottom)); } }
