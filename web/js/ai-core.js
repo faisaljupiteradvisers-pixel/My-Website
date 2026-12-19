@@ -56,7 +56,7 @@ export function buildPrompt({ mode, me, company, tz, slots, clientHint, recorded
   const audioNote = mode === "file"
     ? `This is a recorded phone/WhatsApp call from a recording file. It may be stereo (LEFT = consultant, RIGHT = client) or a single mixed channel. Decide who is "Me" (${who}, the consultant) and who is "Client" from the voices and the content.`
     : mode === "pc"
-    ? `The audio is STEREO: LEFT channel = "Me" (${who}, the consultant's microphone); RIGHT channel = "Client" (the other person, heard through the computer). Use the channels to decide who is speaking.`
+    ? `The audio is STEREO: LEFT channel = "Me" (${who}, the consultant's microphone); RIGHT channel = "Client" (the other person, heard through the computer). Use the channels to decide who is speaking. If only one person speaks and it sounds like a WhatsApp voice message (not a two-way call), set is_meaningful_call to false.`
     : `The audio is from ONE microphone. It is either a phone call on speaker (both voices) or a short voice note in which ${who} describes a call that just happened. If it is a voice note, write the notes from what is described and put the note itself in "conversation" as "Me:" lines.`;
   const webinar = slots && slots.length
     ? `The consultant runs webinars at: ${slots.join(", ")}. If one is agreed, set "webinar_time" to that exact slot, add a follow-up step 5 minutes before it, then a post-webinar follow-up step (agreed time, or next day 10:00 AM).`
@@ -163,15 +163,62 @@ async function uploadToGemini(blob, key) {
   return { file_data: { mime_type: mime, file_uri: file.uri } };
 }
 
-/** Sends the audio to Gemini with the user's own key; returns the parsed JSON. Errors carry .code: nokey | key | quota | audio | net */
-export async function analyzeCall(blob, { key, model, timeoutMs = 170000, compact = false, ...promptOpts }) {
-  if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
-  const audioPart = blob.size > INLINE_LIMIT
-    ? await uploadToGemini(blob, key)
-    : { inline_data: { mime_type: (blob.type || "audio/webm").split(";")[0], data: await toBase64(blob) } };
+// ---------- Groq Whisper (fast speech-to-text, optional) ----------
+const GROQ_LIMIT = 24 * 1024 * 1024; // Groq free tier accepts up to 25 MB per file
+
+function extFromMime(mime) {
+  const m = String(mime || "").toLowerCase();
+  if (/ogg|opus/.test(m)) return "ogg";
+  if (/mp4|m4a|aac|x-m4a/.test(m)) return "m4a";
+  if (/webm/.test(m)) return "webm";
+  if (/mpeg|mp3/.test(m)) return "mp3";
+  if (/wav/.test(m)) return "wav";
+  return "webm";
+}
+
+function clock(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(s / 3600), mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0"), ss = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+/** Transcribes with Groq Whisper; returns "[mm:ss] text" lines. Errors carry .code: groqkey | toolarge | quota | net */
+export async function transcribeGroq(blob, key, timeoutMs = 90000) {
+  if (blob.size > GROQ_LIMIT) throw aiError("toolarge", "Audio is too big for Groq (25 MB limit).");
+  const mime = (blob.type || "audio/webm").split(";")[0];
+  const form = new FormData();
+  form.append("file", blob, `call.${extFromMime(mime)}`);
+  form.append("model", "whisper-large-v3-turbo");
+  form.append("response_format", "verbose_json");
+  form.append("temperature", "0");
+  let r, j;
+  try {
+    r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}` },
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    j = await r.json().catch(() => ({}));
+  } catch (e) {
+    throw aiError("net", "Could not reach Groq: " + (e && e.message));
+  }
+  if (!r.ok) {
+    if (r.status === 401 || r.status === 403) throw aiError("groqkey", "Groq did not accept your key.");
+    if (r.status === 413) throw aiError("toolarge", "Audio is too big for Groq.");
+    if (r.status === 429) throw aiError("quota", "Groq limit is used up for now.");
+    throw aiError("net", `Groq error (HTTP ${r.status}).`);
+  }
+  const segs = Array.isArray(j.segments) ? j.segments : [];
+  if (segs.length) return segs.map((s) => `[${clock(s.start)}] ${String(s.text || "").trim()}`).filter((l) => l.length > 9).join("\n");
+  return String(j.text || "").trim();
+}
+
+/** Runs one Gemini request (parts built per attempt) with model fallback / retry; returns the parsed JSON. */
+async function runGemini({ key, model, timeoutMs, compact, makeParts }) {
   // short = true after a reply was cut off (very long call): ask for a compact transcript, the notes stay complete
   const makeBody = (short) => JSON.stringify({
-    contents: [{ parts: [{ text: buildPrompt(promptOpts) + (short ? "\nIMPORTANT: this call is very long. Keep \"conversation\" to at most 60 short key turns so the JSON stays complete." : "") }, audioPart] }],
+    contents: [{ parts: makeParts(short) }],
     generationConfig: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 32768 },
   });
   let short = compact;
@@ -210,6 +257,35 @@ export async function analyzeCall(blob, { key, model, timeoutMs = 170000, compac
     }
   }
   throw lastErr;
+}
+
+const LONG_NOTE = "\nIMPORTANT: this call is very long. Keep \"conversation\" to at most 60 short key turns so the JSON stays complete.";
+
+/**
+ * Makes the CRM notes with the user's own Gemini key; returns the parsed JSON (+ _engine).
+ * With opts.groqKey the audio is first transcribed by Groq Whisper (fast) and Gemini only gets the text;
+ * if Groq fails for any reason (or the file is over 24 MB / transcript empty) it silently uses the Gemini audio path.
+ * Errors carry .code: nokey | key | quota | audio | net
+ */
+export async function analyzeCall(blob, { key, model, timeoutMs = 170000, compact = false, groqKey = "", ...promptOpts }) {
+  if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
+  if (groqKey) {
+    let transcript = "";
+    // Edge Function: keep Groq + Gemini inside its time limit (70 s Gemini -> ~45 s Groq)
+    try { transcript = await transcribeGroq(blob, groqKey, Math.min(90000, Math.round(timeoutMs * 0.65))); } catch (_) { transcript = ""; }
+    if (transcript && transcript.trim().length >= 20) {
+      const note = `\n\nBelow is an automatic transcript of the call (speech-to-text, speakers NOT labelled, may have small errors). It may be written in Urdu, Hindi or English script: always write "conversation" in natural Roman Urdu as instructed above. Decide who is Me and who is Client from the content.${promptOpts.mode === "pc" ? " The original audio was stereo (Me on the left, Client on the right) but this transcript is mixed, so judge speakers from the content." : ""}\n\nTRANSCRIPT:\n${transcript}`;
+      const out = await runGemini({ key, model, timeoutMs, compact, makeParts: (short) => [{ text: buildPrompt(promptOpts) + note + (short ? LONG_NOTE : "") }] });
+      out._engine = "groq";
+      return out;
+    }
+  }
+  const audioPart = blob.size > INLINE_LIMIT
+    ? await uploadToGemini(blob, key)
+    : { inline_data: { mime_type: (blob.type || "audio/webm").split(";")[0], data: await toBase64(blob) } };
+  const out = await runGemini({ key, model, timeoutMs, compact, makeParts: (short) => [{ text: buildPrompt(promptOpts) + (short ? LONG_NOTE : "") }, audioPart] });
+  out._engine = "gemini-audio";
+  return out;
 }
 
 /** Turns the AI JSON into the text formats the CRM stores. */

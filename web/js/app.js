@@ -854,6 +854,8 @@ function viewSettings() {
             <label>Model<select name="gemini_model" id="geminiModel">
               ${GEMINI_MODELS.map(([id, label]) => `<option value="${id}" ${(s.gemini_model || GEMINI_MODELS[0][0]) === id ? "selected" : ""}>${esc(label)}</option>`).join("")}
             </select></label>
+            <label>Groq API key (free, for fast transcription — optional) ${s.groq_api_key ? `<span class="badge good">Key saved</span>` : `<span class="badge">Optional</span>`}<input name="groq_api_key" id="groqKey" type="password" value="${esc(s.groq_api_key || "")}" autocomplete="off" spellcheck="false" placeholder="Paste your Groq API key (gsk_...)" /></label>
+            <p class="tiny muted" style="margin:0">Makes recordings turn into text much faster. Get a free key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>. Leave empty to use Gemini only.</p>
             <div class="row">
               <button class="btn" type="button" data-action="toggle-key">Show</button>
               <button class="btn" type="button" data-action="test-gemini">Test key</button>
@@ -1474,6 +1476,7 @@ const FORM_HANDLERS = {
     }
     state.settings = await db.updateSettings(state.user.id, {
       gemini_api_key: key,
+      groq_api_key: (fd.groq_api_key || "").trim(),
       gemini_model: GEMINI_MODELS.some(([id]) => id === fd.gemini_model) ? fd.gemini_model : GEMINI_MODELS[0][0],
     });
     const n = key ? await db.retryKeyJobs() : 0;
@@ -2059,7 +2062,7 @@ async function processAudio({ blob, seconds, mime, mode, when, ext }) {
 function aiOptions(mode, client, typed) {
   const s = state.settings || {};
   return {
-    key: s.gemini_api_key, model: s.gemini_model, mode,
+    key: s.gemini_api_key, groqKey: s.groq_api_key || "", model: s.gemini_model, mode,
     me: s.consultant_name || state.profile.full_name, company: s.company_name || state.profile.business_name,
     tz: state.tz, slots: state.templates.map((t) => t.slot),
     clientHint: client ? recClientLabel(client) : typed ? [typed.name, typed.phone].filter(Boolean).join(" · ") : "",

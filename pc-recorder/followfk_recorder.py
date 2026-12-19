@@ -15,6 +15,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import socket
 import sys
 import threading
@@ -33,7 +34,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -442,6 +443,15 @@ def whatsapp_window_name() -> str:
     return ""
 
 
+def _other_person(old: str, new: str) -> bool:
+    """True only if two call-window names are clearly different people ("Calling Ali…" -> "Ali" is the same call)."""
+    def norm(s):
+        s = re.sub(r"(?i)\b(calling|ringing|audio call|voice call|video call|call|whatsapp)\b", " ", s or "")
+        return re.sub(r"[^\w+]+", "", s.lower())
+    a, b = norm(old), norm(new)
+    return bool(a and b and a not in b and b not in a)
+
+
 # ----------------------------------------------------------------------------- recording
 def _mono16k(data: bytes, channels: int, rate: int) -> np.ndarray:
     a = np.frombuffer(data, dtype=np.int16)
@@ -489,7 +499,7 @@ class Recorder:
             mic = p.get_device_info_by_index(wasapi["defaultInputDevice"])
             if loop is None:
                 raise RuntimeError("No speaker loopback device found")
-            self._base = QUEUE_DIR / f"pc_{datetime.now():%Y%m%d_%H%M%S}"
+            self._base = QUEUE_DIR / f"pc_{datetime.now():%Y%m%d_%H%M%S}_{int(time.time() * 1000) % 1000:03d}"   # ms: back-to-back calls never clash
             self._mic_raw = open(str(self._base) + ".mic.raw", "wb")
             self._pc_raw = open(str(self._base) + ".pc.raw", "wb")
             mic_ch = max(1, min(2, int(mic["maxInputChannels"])))
@@ -572,6 +582,7 @@ class Recorder:
             out = Path(str(base) + ".ogg")
             n = max(mic_f.stat().st_size, pc_f.stat().st_size) // 2
             loud = 0.0
+            remote_blocks = 0   # 5 s blocks where the other side (right channel) is audible
             with sf.SoundFile(str(out), "w", samplerate=RATE, channels=2, format="OGG", subtype="VORBIS") as w, \
                     mic_f.open("rb") as fm, pc_f.open("rb") as fp:
                 block = RATE * 5   # small blocks: libsndfile's Vorbis encoder overflows the stack on ~40 s writes
@@ -585,10 +596,16 @@ class Recorder:
                     st[: len(a), 0] = a / 32768.0
                     st[: len(b), 1] = b / 32768.0
                     loud = max(loud, float(np.abs(st).mean()))
+                    if float(np.abs(st[:, 1]).mean()) > 0.002:
+                        remote_blocks += 1
                     w.write(st)
             if loud < 0.0015:
                 out.unlink(missing_ok=True)
                 log("Silent recording, not saved")
+                return None
+            if self.source != "Manual recording" and remote_blocks < 2 and secs < 180:
+                out.unlink(missing_ok=True)   # only my side was heard: a WhatsApp voice note, not a call
+                log("One-sided audio (voice note?), not saved")
                 return None
             meta = {"file": out.name, "source": self.source, "name_hint": self.name_hint, "seconds": int(secs),
                     "recorded_at": datetime.fromtimestamp(self.started, timezone.utc).isoformat(), "attempts": 0, "next_try": 0}
@@ -651,7 +668,7 @@ class Engine:
             self._live("uploading", seconds=meta.get("seconds", 0), who=meta.get("name_hint", ""))
             self._wake.set()
         else:
-            self._live("idle", note="too short or silent: not saved")
+            self._live("idle", note="too short, silent or voice note: not saved")
         self._set("Waiting for a callâ€¦")
 
     def _watch(self):
@@ -698,6 +715,18 @@ class Engine:
                         self.rec.name_hint = whatsapp_window_name()
                         if self.rec.name_hint:
                             self._live("recording", source=self.rec.source, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
+                    elif self.rec.active and time.time() - self.rec.started >= MIN_CALL_SEC:
+                        new = whatsapp_window_name()   # a different contact name = a new call, split the recording
+                        if _other_person(self.rec.name_hint, new):
+                            log(f"New call detected ({self.rec.name_hint} -> {new}), splitting recording")
+                            self._finish()
+                            try:
+                                self.rec.start(src)
+                                self._live("recording", source=src, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
+                                self._set(f"Recording {src} callâ€¦")
+                            except Exception as e:
+                                self.last_error = f"Recording could not start: {e}"
+                                log(self.last_error)
                 else:
                     on = 0
                     if self.rec.active:

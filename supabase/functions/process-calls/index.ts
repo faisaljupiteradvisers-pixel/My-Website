@@ -9,6 +9,10 @@
 // - network / Gemini hiccups retry with back-off (5 tries); quota retries every hour for a day
 // - missing / wrong key waits as "failed: nokey/key" and is re-queued when the user saves a key
 // - jobs stuck in "processing" for 10 minutes go back to the queue
+// - speed: if the user saved a Groq key, Groq Whisper (free) transcribes first and Gemini only writes the notes
+//   from the text. Groq accepts files up to 25 MB; bigger files or any Groq error silently use the Gemini audio
+//   path inside analyzeCall (so "groqkey"/"toolarge" never reach the retry logic below)
+// - a DB trigger on call_jobs (011) also calls this function right after an upload; the cron stays as backup
 // - audio is deleted keep_audio_days after the notes are made (free storage stays small)
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { analyzeCall, formatResult, planSave, callRow, normalizePhone } from "./ai-core.js";
@@ -63,7 +67,7 @@ async function processJob(job: Job) {
     await setJob(job.id, { status: "queued", next_try_at: minutes(24 * 60), last_error: "inactive: account is paused or expired", attempts: 0 });
     return;
   }
-  const { data: s } = await db.from("user_settings").select("gemini_api_key,gemini_model,consultant_name,company_name,timezone").eq("user_id", job.owner_id).single();
+  const { data: s } = await db.from("user_settings").select("gemini_api_key,groq_api_key,gemini_model,consultant_name,company_name,timezone").eq("user_id", job.owner_id).single();
   const tz = s?.timezone || "Asia/Karachi";
   const { data: tpl } = await db.from("webinar_templates").select("slot").eq("owner_id", job.owner_id);
   const slots = (tpl ?? []).map((t: { slot: string }) => t.slot);
@@ -79,7 +83,7 @@ async function processJob(job: Job) {
   let result;
   try {
     result = formatResult(await analyzeCall(blob, {
-      key: s?.gemini_api_key || "", model: s?.gemini_model, mode: job.mode,
+      key: s?.gemini_api_key || "", groqKey: s?.groq_api_key || "", model: s?.gemini_model, mode: job.mode,
       me: s?.consultant_name || prof?.full_name, company: s?.company_name || prof?.business_name,
       tz, slots, clientHint: hint, recordedAt: job.recorded_at,
       timeoutMs: 70000, // stay inside the Edge Function time limit; a slow model hands over to the light one
