@@ -744,6 +744,7 @@ function viewApps() {
           <details><summary>How to install &amp; set up (2 minutes)</summary>
             <ol class="tiny steps-list">
               <li>Open this page on your phone and tap <strong>Download</strong>. If Chrome warns, tap <em>Download anyway</em>.</li>
+              <li><strong>Samsung:</strong> first open <em>Settings → Security and privacy → Auto Blocker</em> and turn it <strong>off</strong> (it blocks every app that is not from the Play Store). You can turn it on again after the setup.</li>
               <li>Open the file → allow <em>Install unknown apps</em> for Chrome → <strong>Install</strong>. If Play Protect asks, tap <em>More details → Install anyway</em>.</li>
               <li>Open <strong>FollowFK</strong> and log in with this same email and password.</li>
               <li>Do every step in the app's <strong>Setup</strong> list. It is tailored to your phone brand and Android version: permissions, call recordings folder, battery, autostart, and the phone's own <strong>auto call recording</strong>.</li>
@@ -759,15 +760,17 @@ function viewApps() {
         <div class="app-hero a2">${ico("monitor", 26)}</div>
         <div class="card-b form">
           <div><h3>Windows PC — auto recorder</h3><p class="tiny muted" style="margin:4px 0 0">Install once on every PC. Every WhatsApp Desktop, WhatsApp Web and Phone Link call is found by itself: recording starts when the call starts, stops when it ends, and the notes appear in your CRM. Both voices, no button to press. It updates itself.</p></div>
-          <a class="btn primary" href="${DOWNLOADS.pc}" download>${ico("download", 15)}Download for Windows <span class="tiny" style="opacity:.8">(about 24 MB, 1–3 min)</span></a>
-          <details><summary>How to install</summary>
-            <ol class="tiny steps-list">
-              <li>Run <strong>FollowFK-Recorder.exe</strong>. If Windows SmartScreen appears: <em>More info → Run anyway</em>.</li>
-              <li>Log in with this same email and password. It starts with Windows from now on.</li>
-              <li>Make a WhatsApp call: the recorder icon turns red while recording; notes appear under <a href="#/calls">Calls</a>.</li>
-            </ol>
-            <p class="tiny muted">If Windows says <em>"Smart App Control blocked this app"</em> (or the file does not open): open <strong>PowerShell</strong> from the Start menu, paste this one line and press Enter. It installs the same recorder through the official, signed Python:</p>
-            <div class="row" style="gap:6px;align-items:stretch"><input readonly id="psLine" style="flex:1;font-family:ui-monospace,Consolas,monospace;font-size:12px" value="irm ${esc(new URL("downloads/install-recorder.ps1", location.href).href)} | iex" /><button class="btn sm" type="button" data-action="copy-ps">${ico("copy", 14)}Copy</button></div>
+          <p class="tiny" style="margin:0"><strong>Easiest way (works on every PC, no warnings):</strong></p>
+          <ol class="tiny steps-list" style="margin:0">
+            <li>Press <strong>Copy</strong>: <div class="row" style="gap:6px;align-items:stretch;margin-top:4px"><input readonly id="psLine" style="flex:1;font-family:ui-monospace,Consolas,monospace;font-size:12px" value="irm ${esc(new URL("downloads/install-recorder.ps1", location.href).href)} | iex" /><button class="btn sm" type="button" data-action="copy-ps">${ico("copy", 14)}Copy</button></div></li>
+            <li>Press the <strong>Windows key</strong>, type <strong>PowerShell</strong> and open it.</li>
+            <li><strong>Right-click</strong> inside the blue window (this pastes the line) and press <strong>Enter</strong>. Wait 1–3 minutes.</li>
+            <li>Log in with this same email and password. It starts with Windows from now on and updates itself.</li>
+            <li>Make a WhatsApp call longer than 20 seconds: notes appear under <a href="#/calls">Calls</a>.</li>
+          </ol>
+          <details><summary>Or download the .exe file</summary>
+            <a class="btn" href="${DOWNLOADS.pc}" download style="margin-top:6px">${ico("download", 15)}Download for Windows <span class="tiny" style="opacity:.8">(about 24 MB)</span></a>
+            <p class="tiny muted">Run <strong>FollowFK-Recorder.exe</strong>. If SmartScreen appears: <em>More info → Run anyway</em>. If Windows says <em>"Smart App Control blocked this app"</em>, use the easy way above.</p>
           </details>
           <p class="tiny muted" style="margin:0">No install possible? Use the <strong>Record</strong> button at the top of this website for any call on this computer.</p>
         </div>
