@@ -9,6 +9,7 @@ import { ico, hydrateIcons } from "./icons.js";
 import * as recorder from "./recorder.js";
 import { planSave, callRow as callLogRow } from "./ai-core.js";
 import * as billing from "./billing.js";
+import { viewWhatsApp } from "./wa.js";
 
 const sb = db.sb;
 
@@ -161,6 +162,7 @@ function showApp() {
   const p = state.profile;
   $("#brandSub").textContent = p.business_name || p.full_name || p.email;
   $("#navAdmin").hidden = p.role !== "admin";
+  $("#navWa").hidden = p.role !== "admin";
   const trial = $("#trialNote");
   if (p.role !== "admin" && p.status === "trial") {
     const d = daysLeft(p.expires_at);
@@ -397,7 +399,7 @@ function replaceClient(row) {
 // =====================================================================
 // Router
 // =====================================================================
-const TITLES = { dashboard: "Dashboard", followups: "Follow-ups", clients: "Clients", calls: "Calls", apps: "Apps & recorders", settings: "Settings", admin: "Admin" };
+const TITLES = { dashboard: "Dashboard", followups: "Follow-ups", clients: "Clients", calls: "Calls", apps: "Apps & recorders", settings: "Settings", admin: "Admin", whatsapp: "WhatsApp agent" };
 
 window.addEventListener("hashchange", route);
 function route() {
@@ -416,7 +418,7 @@ function route() {
   const fu = location.hash.match(/^#\/followups\/(\w+)/);
   if (fu) state.fuTab = fu[1];
   if (r !== state.route) exitSelect();
-  if (!TITLES[r] || (r === "admin" && state.profile.role !== "admin")) r = "dashboard";
+  if (!TITLES[r] || ((r === "admin" || r === "whatsapp") && state.profile.role !== "admin")) r = "dashboard";
   state.route = r;
   $("#pageTitle").textContent = TITLES[r];
   $all("[data-route]").forEach((a) => a.classList.toggle("active", a.dataset.route === r));
@@ -430,7 +432,7 @@ function route() {
 }
 function render() {
   const page = $("#page");
-  const view = { dashboard: viewDashboard, followups: viewFollowups, clients: viewClients, calls: viewCalls, apps: viewApps, settings: viewSettings, admin: viewAdmin }[state.route];
+  const view = { dashboard: viewDashboard, followups: viewFollowups, clients: viewClients, calls: viewCalls, apps: viewApps, settings: viewSettings, admin: viewAdmin, whatsapp: () => viewWhatsApp(state) }[state.route];
   page.innerHTML = noticeBanner() + view();
   paintSelection();
   if (state.route === "admin") loadAdmin();

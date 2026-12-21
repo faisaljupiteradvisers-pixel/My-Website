@@ -215,11 +215,11 @@ export async function transcribeGroq(blob, key, timeoutMs = 90000) {
 }
 
 /** Runs one Gemini request (parts built per attempt) with model fallback / retry; returns the parsed JSON. */
-async function runGemini({ key, model, timeoutMs, compact, makeParts }) {
+async function runGemini({ key, model, timeoutMs, compact, makeParts, temperature = 0.2 }) {
   // short = true after a reply was cut off (very long call): ask for a compact transcript, the notes stay complete
   const makeBody = (short) => JSON.stringify({
     contents: [{ parts: makeParts(short) }],
-    generationConfig: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: 32768 },
+    generationConfig: { responseMimeType: "application/json", temperature, maxOutputTokens: 32768 },
   });
   let short = compact;
   // The chosen model first; if Google says it is busy / over its limit / too slow, the light model takes over.
@@ -257,6 +257,12 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts }) {
     }
   }
   throw lastErr;
+}
+
+/** A plain text prompt that must answer with JSON (used by the WhatsApp agent). Same model fallback / errors as calls. */
+export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, temperature = 0.7 } = {}) {
+  if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
+  return runGemini({ key, model, timeoutMs, compact: false, temperature, makeParts: () => [{ text: prompt }] });
 }
 
 const LONG_NOTE = "\nIMPORTANT: this call is very long. Keep \"conversation\" to at most 60 short key turns so the JSON stays complete.";
