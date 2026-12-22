@@ -90,9 +90,8 @@ function html() {
   const replies = W.msgs.filter((m) => m.direction === "in");
   const noKey = !(app.settings && app.settings.gemini_api_key);
   const tabs = { drafts: ["To approve", drafts], scheduled: ["Scheduled", sched], history: ["History", hist], replies: ["Replies", replies] };
-  if (!tabs[W.tab] && W.tab !== "mine") W.tab = "drafts";
-  const list = tabs[W.tab] ? tabs[W.tab][1] : [];
-  const own = (s.templates || []).length;
+  if (!tabs[W.tab]) W.tab = "drafts";
+  const list = tabs[W.tab][1];
 
   return `
     ${noKey ? `<a class="notice danger" href="#/settings">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:600">Gemini key needed</strong><br><span class="tiny muted">The agent writes every message with your Gemini key. Add it in Settings.</span></span></a>` : ""}
@@ -126,14 +125,17 @@ function html() {
 
     ${W.showSetup || !s.evo_url ? setupHtml() : ""}
 
-    <div class="seg fu-tabs">${Object.entries(tabs).map(([k, [label, l]]) => `<button type="button" class="seg-btn ${W.tab === k ? "active" : ""} ${k === "drafts" && l.length ? "alert" : ""}" data-wa="tab" data-tab="${k}">${label}<span class="n">${l.length}</span></button>`).join("")}<button type="button" class="seg-btn ${W.tab === "mine" ? "active" : ""}" data-wa="tab" data-tab="mine">My messages<span class="n">${own}</span></button></div>
-    ${W.tab === "mine" ? mineHtml() : `<div class="card">${list.length ? list.slice(0, 120).map((m) => rowHtml(m)).join("") : `<div class="empty">${{
+    <div class="seg fu-tabs">${Object.entries(tabs).map(([k, [label, l]]) => `<button type="button" class="seg-btn ${W.tab === k ? "active" : ""} ${k === "drafts" && l.length ? "alert" : ""}" data-wa="tab" data-tab="${k}">${label}<span class="n">${l.length}</span></button>`).join("")}</div>
+    <div class="card">${list.length ? list.slice(0, 120).map((m) => rowHtml(m)).join("") : `<div class="empty">${{
       drafts: s.mode === "auto" ? "Automatic mode: nothing waits for approval." : "No messages waiting. New ones appear when a follow-up becomes due.",
       scheduled: "Nothing queued.", history: "Nothing sent yet.", replies: "No client replies yet.",
-    }[W.tab]}</div>`}</div>`}`;
+    }[W.tab]}</div>`}</div>
+    ${mineHtml()}
+    <div class="card"><div class="card-h"><h3>WhatsApp assistant</h3></div><div class="card-b">
+      <p class="tiny muted">On the linked number open WhatsApp and the chat <b>Message yourself</b>. Send a voice note or text there, for example “Usama ka follow-up Friday 3 baje rakh do, us ne kaha documents ready hain”. The CRM is updated and the answer comes in the same chat. Write <b>undo</b> to take the last change back.</p></div></div>`;
 }
 
-const tplList = () => { if (!W.tpl) W.tpl = (W.s.templates || []).length ? [...W.s.templates] : [""]; return W.tpl; };
+const tplList = () => { if (!W.tpl) W.tpl = [...(W.s.templates || [])]; while (W.tpl.length < 4) W.tpl.push(""); return W.tpl; };
 function mineHtml() {
   const own = (W.s.templates || []).length;
   return `<form class="card" data-wa-form="mine">
@@ -286,7 +288,7 @@ document.addEventListener("click", async (ev) => {
   try {
     if (a === "tab") { W.tab = el.dataset.tab; paint(); }
     else if (a === "tpl-add") { if (tplList().length >= 30) { toast("30 messages is the limit", true); return; } W.tpl.push(""); paint(); }
-    else if (a === "tpl-del") { tplList().splice(Number(el.dataset.i), 1); if (!W.tpl.length) W.tpl.push(""); paint(); }
+    else if (a === "tpl-del") { tplList().splice(Number(el.dataset.i), 1); paint(); }
     else if (a === "setup") { W.showSetup = !W.showSetup; paint(); }
     else if (a === "toggle") {
       if (!W.s.enabled) {

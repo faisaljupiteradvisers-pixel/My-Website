@@ -98,6 +98,7 @@ def main():
     deploy_function("wa-agent", {
         "index.ts": (fn / "wa-agent" / "index.ts").read_bytes(),
         "templates.js": (fn / "wa-agent" / "templates.js").read_bytes(),
+        "assistant.js": (fn / "wa-agent" / "assistant.js").read_bytes(),
         "ai-core.js": (ROOT / "web" / "js" / "ai-core.js").read_bytes(),
     })
     if "--functions-only" in sys.argv:

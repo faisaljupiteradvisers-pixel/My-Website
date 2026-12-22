@@ -260,9 +260,9 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts, temperatur
 }
 
 /** A plain text prompt that must answer with JSON (used by the WhatsApp agent). Same model fallback / errors as calls. */
-export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, temperature = 0.7 } = {}) {
+export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, temperature = 0.7, audio = null } = {}) {
   if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
-  return runGemini({ key, model, timeoutMs, compact: false, temperature, makeParts: () => [{ text: prompt }] });
+  return runGemini({ key, model, timeoutMs, compact: false, temperature, makeParts: () => (audio ? [{ text: prompt }, { inline_data: { mime_type: audio.mime, data: audio.base64 } }] : [{ text: prompt }]) });
 }
 
 const LONG_NOTE = "\nIMPORTANT: this call is very long. Keep \"conversation\" to at most 60 short key turns so the JSON stays complete.";

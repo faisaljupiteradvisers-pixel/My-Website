@@ -3,6 +3,7 @@
 // Three ways in:
 //  1. pg_cron every 2 min (x-cron-secret)       -> read replies, plan new messages, give them send times, send what is due
 //  2. Evolution API webhook (?hook=<token>)       -> stores chat messages of CRM clients (other chats are ignored, never stored)
+//     A voice note or text in the user's own "Message yourself" chat is a command for the assistant (assistant.js)
 //  3. the web app (user's login token, { action }) -> connect / QR / pairing code, status, test message, run now, logout
 //
 // Human-like rules
@@ -15,6 +16,7 @@ import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
+import { assistantPrompt, canUndo, isSelfChat, MARK, planUpdate } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -552,6 +554,112 @@ function textOf(msg: Record<string, any> | undefined): string {
   return "";
 }
 
+// ---------------------------------------------------------------- assistant: commands from the user's own chat
+async function command(s: S, d: Record<string, any>, own: string) {
+  const uid = s.user_id;
+  const evoId = String(d.key?.id || "");
+  const raw = textOf(d.message).trim();
+  const audio = d.message?.audioMessage || d.message?.ephemeralMessage?.message?.audioMessage;
+  if (!evoId || !raw || raw.startsWith(MARK)) return;
+  const ts = Number(d.messageTimestamp?.low ?? d.messageTimestamp) || 0;
+  if (ts && Date.now() - ts * 1000 > 15 * MIN) return; // old message delivered late
+  const { data: echo } = await db.from("wa_messages").select("id").eq("owner_id", uid).eq("direction", "out").eq("body", raw)
+    .in("status", ["sending", "sent"]).gte("updated_at", new Date(Date.now() - 5 * MIN).toISOString()).limit(1);
+  if (echo?.length) return; // the app's own test message
+  const ai = await settingsFor(uid);
+  if (!ai.admin) return;
+  const ins = await db.from("wa_commands").insert({ owner_id: uid, evo_id: evoId, kind: audio ? "voice" : "text", body: audio ? "" : raw.slice(0, 4000) }).select("id").single();
+  if (ins.error) return; // delivered twice
+  const finish = async (status: string, reply: string, more: Record<string, unknown> = {}) => {
+    await db.from("wa_commands").update({ status, reply: reply.slice(0, 3000), ...more }).eq("id", ins.data.id);
+    await evo(s, "POST", `/message/sendText/${inst(s)}`, { number: own, text: `${MARK} ${reply}`, linkPreview: false }, 30_000);
+  };
+  try {
+    if (!ai.key) return await finish("failed", "Gemini key nahi hai. FollowFK ki Settings mein daalein.");
+    let sound: { mime: string; base64: string } | null = null;
+    if (audio) {
+      const m = await evo(s, "POST", `/chat/getBase64FromMediaMessage/${inst(s)}`, { message: d, convertToMp4: false }, 40_000);
+      if (!m.base64) throw new Error("voice note could not be opened");
+      if (String(m.base64).length > 18_000_000) return await finish("failed", "Voice note bohat lamba hai. Chhota bhejein.");
+      sound = { mime: String(m.mimetype || audio.mimetype || "audio/ogg").split(";")[0], base64: String(m.base64) };
+    }
+    const since = (min: number) => new Date(Date.now() - min * MIN).toISOString();
+    const [cl, lg, jb, ch, hs, sl] = await Promise.all([
+      db.from("clients").select("*").eq("owner_id", uid).order("updated_at", { ascending: false }).limit(600),
+      db.from("call_logs").select("client_phone,client_name,call_date,duration_sec").eq("owner_id", uid).order("call_date", { ascending: false }).limit(5),
+      db.from("call_jobs").select("id").eq("owner_id", uid).is("call_log_id", null).gte("created_at", since(20)).limit(1),
+      db.from("wa_messages").select("client_id,created_at").eq("owner_id", uid).eq("kind", "chat").not("client_id", "is", null).order("created_at", { ascending: false }).limit(20),
+      db.from("wa_commands").select("body,reply").eq("owner_id", uid).neq("id", ins.data.id).gte("created_at", since(120)).order("created_at", { ascending: false }).limit(5),
+      db.from("webinar_templates").select("slot").eq("owner_id", uid),
+    ]);
+    if (cl.error) throw cl.error;
+    const clients = (cl.data ?? []) as Array<Client & Record<string, any>>;
+    const byId = new Map(clients.map((c) => [c.id, c]));
+    const slots = (sl.data ?? []).map((x) => String(x.slot));
+    const fmt = (iso: string) => `${new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso))} (${Math.round((Date.now() - new Date(iso).getTime()) / MIN)} min ago)`;
+    const seen = new Set<number>();
+    const j = await askGeminiJson(assistantPrompt({
+      now: new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, dateStyle: "full", timeStyle: "short" }).format(new Date()),
+      calendar: calendar(ai.tz), clients, slots, text: raw, voice: !!sound, processing: !!jb.data?.length,
+      calls: (lg.data ?? []).map((k) => ({ when: fmt(new Date(new Date(k.call_date).getTime() + (k.duration_sec || 0) * 1000).toISOString()), client_id: clients.find((c) => c.phone === k.client_phone)?.id, name: k.client_name })),
+      chats: (ch.data ?? []).filter((m) => !seen.has(m.client_id) && seen.add(m.client_id)).slice(0, 5).map((m) => ({ when: fmt(m.created_at), client_id: m.client_id, name: byId.get(m.client_id)?.client_name ?? "?" })),
+      history: (hs.data ?? []).reverse(),
+    }), { key: ai.key, model: ai.model, temperature: 0.1, audio: sound, timeoutMs: 40_000 }) as Record<string, any>;
+    const heard = { body: String(sound ? j.heard || "" : raw).slice(0, 4000) };
+
+    if (j.intent === "undo") {
+      const { data: last } = await db.from("wa_commands").select("*").eq("owner_id", uid).eq("status", "done").order("created_at", { ascending: false }).limit(1);
+      const cmd = last?.[0];
+      if (!cmd) return await finish("answered", "Wapas lene ke liye koi tabdeeli nahi mili.", heard);
+      const out: string[] = [];
+      for (const x of cmd.changes as Array<Record<string, any>>) {
+        if (!x.before) { out.push(`${x.name}: naya client CRM se khud delete karein`); continue; }
+        const { data: cur } = await db.from("clients").select("*").eq("id", x.client_id).eq("owner_id", uid).maybeSingle();
+        if (!canUndo(x as any, cur)) { out.push(`${x.name}: baad mein phir badla gaya, is liye nahi chhera`); continue; }
+        const r = await db.from("clients").update(x.before).eq("id", x.client_id).eq("owner_id", uid);
+        out.push(r.error ? `${x.name}: wapas nahi ho saka` : `${x.name}: pehle jaisa kar diya`);
+      }
+      await db.from("wa_commands").update({ status: "undone" }).eq("id", cmd.id);
+      return await finish("answered", out.join("\n"), heard);
+    }
+    const ups = (Array.isArray(j.updates) ? j.updates : []).slice(0, 10) as Array<Record<string, any>>;
+    if (j.intent === "question" && j.answer) return await finish("answered", String(j.answer), heard);
+    if (j.intent !== "update" || !ups.length) return await finish("asked", String(j.ask || "Samajh nahi aaya. Client ka naam aur kaam dobara batayein."), heard);
+
+    const changes: Array<Record<string, unknown>> = [], out: string[] = [];
+    for (const u of ups) {
+      let c = byId.get(Number(u.client_id)) as (Client & Record<string, any>) | undefined;
+      const isNew = !c && !u.client_id && !!String(u.create?.name || "").trim();
+      if (!c && !isNew) { out.push("Ek client list mein nahi mila, us par kuch nahi kiya."); continue; }
+      const p = planUpdate(u, c ?? {}, { tz: ai.tz, slots });
+      if (isNew) {
+        const name = String(u.create.name).trim().slice(0, 120), phone = normalizePhone(u.create.phone);
+        const dup = phone && clients.find((x) => x.phone === phone);
+        if (dup) { out.push(`Yeh number pehle se ${dup.client_name} ka hai, naya client nahi banaya.`); continue; }
+        const r = await db.from("clients").insert({ owner_id: uid, client_name: name, visa_country: String(u.create.country || "").slice(0, 80), phone: phone || `unlinked_wa_${ins.data.id}_${changes.length}`, status: "Pending", ...p.fields }).select("*").single();
+        if (r.error) { out.push(`${name}: save nahi hua (${r.error.message})`); continue; }
+        c = r.data;
+        changes.push({ client_id: c!.id, name, before: null, after: p.fields });
+        out.push([`✅ *${name}* (naya client${phone ? "" : ", number nahi hai"})`, ...p.lines, ...p.problems.map((x) => `⚠️ ${x}`)].join("\n"));
+        continue;
+      }
+      const label = `*${c!.client_name}*${/^\d/.test(c!.phone || "") ? ` (…${c!.phone!.slice(-4)})` : ""}`;
+      if (Object.keys(p.fields).length) {
+        const before = Object.fromEntries(Object.keys(p.fields).map((k) => [k, c![k] ?? null]));
+        const r = await db.from("clients").update(p.fields).eq("id", c!.id).eq("owner_id", uid);
+        if (r.error) { out.push(`${label}: save nahi hua (${r.error.message})`); continue; }
+        Object.assign(c!, p.fields);
+        changes.push({ client_id: c!.id, name: c!.client_name, before, after: p.fields });
+      }
+      out.push([`${p.lines.length ? "✅ " : ""}${label}`, ...p.lines, ...p.problems.map((x) => `⚠️ ${x}`)].join("\n"));
+    }
+    await finish(changes.length ? "done" : "asked", `${out.join("\n\n")}${changes.length ? "\n\nGhalat ho to *undo* likhein." : ""}`, { ...heard, changes });
+  } catch (e) {
+    console.error("assistant", e);
+    await finish("failed", `Yeh kaam mukammal nahi hua: ${(e as Error).message}`.slice(0, 300)).catch(() => null);
+  }
+}
+
 async function hook(token: string, body: Record<string, any>) {
   if (!/^[a-f0-9]{20,}$/.test(token)) return new Response("no", { status: 404 });
   const { data: s } = await db.from("wa_settings").select("*").eq("webhook_token", token).maybeSingle();
@@ -569,6 +677,11 @@ async function hook(token: string, body: Record<string, any>) {
   const items = Array.isArray(body.data) ? body.data : [body.data];
   for (const d of items) {
     const key = d?.key || {};
+    if (isSelfChat(d, String(body.sender || ""))) {
+      // @ts-ignore EdgeRuntime is provided by Supabase
+      EdgeRuntime.waitUntil(command(s as S, d, digitsOfJid(body.sender)).catch((e) => console.error("assistant", e)));
+      continue;
+    }
     const jid = String(key.remoteJid || "");
     if (!jid || jid.includes("@g.us") || jid.includes("status@") || jid.includes("@newsletter") || jid.includes("@broadcast")) continue;
     const alt = String(key.remoteJidAlt || key.senderPn || d.senderPn || "");
