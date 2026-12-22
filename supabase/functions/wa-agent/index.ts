@@ -14,6 +14,7 @@
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, normalizePhone, zonedToDate } from "./ai-core.js";
+import { cleanTemplates, pickTemplate } from "./templates.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -36,6 +37,7 @@ type S = {
   evo_url: string; evo_key: string; instance: string; webhook_token: string; daily_cap: number;
   start_hour: number; end_hour: number; min_gap_min: number; max_gap_min: number; work_days: string;
   style_notes: string; signoff: string; conn_state: string; last_error: string;
+  templates?: string[]; // the user's own messages; when present they are used instead of AI-written ones
 };
 type Client = {
   id: number; owner_id: string; client_name: string | null; phone: string | null; visa_country: string | null;
@@ -160,8 +162,8 @@ async function recentOthers(uid: string) {
   return (data ?? []).map((m) => String(m.body || "").slice(0, 160)).filter(Boolean);
 }
 
-async function writeMessage(ai: Awaited<ReturnType<typeof settingsFor>>, s: S, c: Client, history: Msg[], calls: Array<{ call_date: string; crm_notes: string }>, others: string[] = []) {
-  const now = local(new Date(), ai.tz);
+async function writeMessage(ai: Awaited<ReturnType<typeof settingsFor>>, s: S, c: Client, history: Msg[], calls: Array<{ call_date: string; crm_notes: string }>, others: string[] = [], sendAt = new Date()) {
+  const now = local(sendAt, ai.tz); // the day the client will read it (drafts are written a day ahead)
   const partOfDay = now.hour < 12 ? "morning" : now.hour < 17 ? "afternoon" : "evening";
   const chat = history.slice(-12).map((m) => `${m.direction === "in" ? "CLIENT" : "US"} (${(m.sent_at || m.created_at).slice(0, 10)}): ${m.body.slice(0, 400)}`).join("\n");
   const prevOpenings = [
@@ -193,6 +195,8 @@ RULES
 - Professional, warm, natural English, like a real person typing on WhatsApp. 2 to 4 short sentences, at most 70 words.
 - Name field often has tags (country, month, "visa", numbers), e.g. "M Aaqib Austria 17 Nov" -> "Aaqib". Use the first name only if it is clearly a person's name; otherwise no name.
 - Mention ONE concrete thing from the notes / calls / chat (e.g. documents they were going to send, the programme, the visit) so it is clearly personal.
+- The notes can be weeks or months old. Days and times in them ("tomorrow", "Friday 7 PM", "next week") belong to the day the note was written, so they are normally in the PAST. Never present them as upcoming; ask how it went or offer a new time instead. Dates in the name field or notes (e.g. "18 Nov") show when that was.
+- If the last call says the client still has to send or do something, ask about exactly that.
 - Never invent facts, prices, dates, results, guarantees or offers that are not in the record.
 - Every message must look different from the others. Do NOT reuse the openings, sentence patterns or closing questions of these recent messages: ${prevOpenings || "(none)"}
 - This time open with ${opener}. Avoid stock phrases like "I hope you are doing well", "hope you're having a good start to the week", "just checking in", "following up on".
@@ -316,34 +320,64 @@ async function analyzeReplies(s: S, ai: Awaited<ReturnType<typeof settingsFor>>,
 }
 
 // ---------------------------------------------------------------- 2. plan messages for follow-ups that are due
-async function plan(s: S, ai: Awaited<ReturnType<typeof settingsFor>>, deadline: number) {
-  if (!s.enabled_at || !ai.key) return 0;
+async function dropStaleDrafts(s: S) {
+  // the follow-up was done, moved or deleted in the CRM after its draft was written
+  const { data: drafts } = await db.from("wa_messages").select("id,client_id,for_followup_at")
+    .eq("owner_id", s.user_id).eq("kind", "followup").eq("status", "draft").limit(200);
+  if (!drafts?.length) return;
+  const { data: cl, error } = await db.from("clients").select("id,status,followup_at").in("id", drafts.map((m) => m.client_id).filter(Boolean));
+  if (error) return;
+  const at = new Map((cl ?? []).filter((c) => c.status === "Pending" && c.followup_at).map((c) => [c.id, new Date(c.followup_at).getTime()]));
+  const stale = drafts.filter((m) => at.get(m.client_id) !== new Date(m.for_followup_at).getTime()).map((m) => m.id);
+  if (stale.length) {
+    await db.from("wa_messages").update({ status: "cancelled", error: "The follow-up was done or moved in the CRM", updated_at: new Date().toISOString() })
+      .in("id", stale).eq("status", "draft");
+  }
+}
+
+async function plan(s: S, ai:Awaited<ReturnType<typeof settingsFor>>, deadline: number) {
+  const own = cleanTemplates(s.templates);
+  if (!s.enabled_at || (!ai.key && !own.length)) return 0;
   const now = Date.now();
   const from = new Date(Math.max(new Date(s.enabled_at).getTime(), now - MAX_LATE_MS)).toISOString();
+  // draft mode writes today's and tomorrow's messages ahead, so there is time to check them; auto mode waits until due
+  const until = s.mode === "draft" ? atLocal(addDays(local(new Date(now), ai.tz).date, 1), 24, 0, ai.tz) : new Date(now);
   const { data: due } = await db.from("clients").select("*")
     .eq("owner_id", s.user_id).eq("status", "Pending")
-    .gte("followup_at", from).lte("followup_at", new Date(now).toISOString())
+    .gte("followup_at", from).lte("followup_at", until.toISOString())
     .order("followup_at", { ascending: true }).limit(80);
   const cands = ((due ?? []) as Client[]).filter((c) => linkedPhone(c.phone) && !(c.webinar_slot || "").trim());
   if (!cands.length) return 0;
   const { data: done } = await db.from("wa_messages").select("client_id,for_followup_at").eq("kind", "followup").in("client_id", cands.map((c) => c.id));
   const seen = new Set((done ?? []).map((m) => `${m.client_id}|${new Date(m.for_followup_at).getTime()}`));
   let made = 0, drafts = 0;
-  const others = await recentOthers(s.user_id);
+  const others = own.length ? [] : await recentOthers(s.user_id);
+  const used = new Map<string, number>();
   for (const c of cands) {
-    if (made >= PLAN_PER_RUN || Date.now() > deadline) break;
+    if (made >= (own.length ? 40 : PLAN_PER_RUN) || Date.now() > deadline) break;
     if (seen.has(`${c.id}|${new Date(c.followup_at!).getTime()}`)) continue;
     const { data: hist } = await db.from("wa_messages").select("*").eq("client_id", c.id).in("status", ["sent", "received"]).order("created_at", { ascending: true }).limit(30);
     const history = (hist ?? []) as Msg[];
     const lastTalk = Math.max(0, ...history.map((m) => new Date(m.sent_at || m.created_at).getTime()));
     const base = { owner_id: s.user_id, client_id: c.id, phone: linkedPhone(c.phone), direction: "out", kind: "followup", for_followup_at: c.followup_at };
-    if (now - lastTalk < QUIET_MS) {
+    const sendAt = Math.max(now, new Date(c.followup_at!).getTime());
+    if (sendAt - lastTalk < QUIET_MS) {
+      if (sendAt > now) continue; // not due yet: decide again later
       await db.from("wa_messages").insert({ ...base, status: "skipped", error: "Talked on WhatsApp in the last 20 hours" });
+      continue;
+    }
+    if (own.length) {
+      const body = pickTemplate(own, c, history.filter((m) => m.direction === "out").map((m) => m.body), used);
+      if (!body) continue;
+      made++;
+      const status = s.mode === "auto" ? "scheduled" : "draft";
+      const ins = await db.from("wa_messages").insert({ ...base, status, body: body.slice(0, 2000) });
+      if (!ins.error && status === "draft") drafts++;
       continue;
     }
     const { data: calls } = await db.from("call_logs").select("call_date,crm_notes").eq("owner_id", s.user_id).eq("client_phone", c.phone).order("call_date", { ascending: false }).limit(2);
     let w;
-    try { w = await writeMessage(ai, s, c, history, (calls ?? []) as Array<{ call_date: string; crm_notes: string }>, others); }
+    try { w = await writeMessage(ai, s, c, history, (calls ?? []) as Array<{ call_date: string; crm_notes: string }>, others, new Date(sendAt)); }
     catch (e) { await setErr(s.user_id, `Writing a message failed: ${(e as Error).message}`); break; }
     made++;
     if (w.skip || !w.message) {
@@ -361,7 +395,7 @@ async function plan(s: S, ai: Awaited<ReturnType<typeof settingsFor>>, deadline:
 
 // ---------------------------------------------------------------- 3. random send times
 async function assignTimes(s: S, tz: string) {
-  const { data: open } = await db.from("wa_messages").select("id,send_at")
+  const { data: open } = await db.from("wa_messages").select("id,send_at,for_followup_at")
     .eq("owner_id", s.user_id).eq("status", "scheduled").is("send_at", null).order("created_at", { ascending: true }).limit(100);
   if (!open?.length) return;
   const since = new Date(Date.now() - 36 * 3600_000).toISOString();
@@ -383,7 +417,8 @@ async function assignTimes(s: S, tz: string) {
   const endOf = (d: string) => atLocal(d, s.end_hour, 0, tz).getTime() - 3 * MIN;
 
   for (const m of open) {
-    let t = Date.now() + rand(1, 6) * MIN;
+    // a draft approved a day early still waits for its own follow-up time
+    let t = Math.max(Date.now(), m.for_followup_at ? new Date(m.for_followup_at).getTime() : 0) + rand(1, 6) * MIN;
     for (let guard = 0; guard < 400; guard++) {
       const L = local(new Date(t), tz);
       const day = L.date;
@@ -475,6 +510,7 @@ async function cycle(s: S, deadline: number) {
   if (!ai.admin) return { skipped: "not admin" };
   const r: Record<string, unknown> = {};
   await analyzeReplies(s, ai, deadline);
+  await dropStaleDrafts(s);
   r.planned = await plan(s, ai, deadline);
   await assignTimes(s, ai.tz);
   r.sent = s.evo_url ? await sendDue(s, ai.tz) : [];
@@ -627,8 +663,16 @@ async function appAction(req: Request, body: Record<string, any>) {
       const { data: c } = await db.from("clients").select("*").eq("id", Number(body.client_id)).eq("owner_id", S0.user_id).maybeSingle();
       if (!c) return Response.json({ error: "Client not found" }, { status: 404 });
       const { data: hist } = await db.from("wa_messages").select("*").eq("client_id", c.id).in("status", ["sent", "received"]).order("created_at", { ascending: true }).limit(30);
+      if (cleanTemplates(S0.templates).length) return Response.json({ message: pickTemplate(S0.templates!, c, ((hist ?? []) as Msg[]).filter((m) => m.direction === "out").map((m) => m.body)), skip: false });
       const { data: calls } = await db.from("call_logs").select("call_date,crm_notes").eq("owner_id", S0.user_id).eq("client_phone", c.phone).order("call_date", { ascending: false }).limit(2);
       return Response.json(await writeMessage(ai, S0, c as Client, (hist ?? []) as Msg[], (calls ?? []) as Array<{ call_date: string; crm_notes: string }>, await recentOthers(S0.user_id)));
+    }
+    if (a === "redraft") {
+      // the user's own messages changed: write the waiting drafts again (approved and sent ones stay as they are)
+      const del = await db.from("wa_messages").delete().eq("owner_id", S0.user_id).eq("kind", "followup").eq("status", "draft").select("id");
+      if (del.error) throw del.error;
+      const planned = S0.enabled ? await plan(S0, ai, Date.now() + 60_000) : 0;
+      return Response.json({ removed: del.data?.length ?? 0, planned });
     }
     if (a === "run") {
       if (!S0.enabled) return Response.json({ error: "Turn the WhatsApp agent on first." }, { status: 400 });

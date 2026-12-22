@@ -4,7 +4,7 @@ import { sb } from "./data.js";
 import { esc, toast, prettyDateTime, displayPhone } from "./util.js";
 import { ico } from "./icons.js";
 
-const W = { s: null, msgs: [], tab: "drafts", conn: "", qr: "", pairing: "", loaded: false, loading: false, preview: null, showSetup: false };
+const W = { s: null, msgs: [], tab: "drafts", conn: "", qr: "", pairing: "", loaded: false, loading: false, preview: null, showSetup: false, tpl: null };
 let app = null; // the app state (clients, tz, settings)
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -90,8 +90,9 @@ function html() {
   const replies = W.msgs.filter((m) => m.direction === "in");
   const noKey = !(app.settings && app.settings.gemini_api_key);
   const tabs = { drafts: ["To approve", drafts], scheduled: ["Scheduled", sched], history: ["History", hist], replies: ["Replies", replies] };
-  if (!tabs[W.tab]) W.tab = "drafts";
-  const list = tabs[W.tab][1];
+  if (!tabs[W.tab] && W.tab !== "mine") W.tab = "drafts";
+  const list = tabs[W.tab] ? tabs[W.tab][1] : [];
+  const own = (s.templates || []).length;
 
   return `
     ${noKey ? `<a class="notice danger" href="#/settings">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:600">Gemini key needed</strong><br><span class="tiny muted">The agent writes every message with your Gemini key. Add it in Settings.</span></span></a>` : ""}
@@ -125,11 +126,24 @@ function html() {
 
     ${W.showSetup || !s.evo_url ? setupHtml() : ""}
 
-    <div class="seg fu-tabs">${Object.entries(tabs).map(([k, [label, l]]) => `<button type="button" class="seg-btn ${W.tab === k ? "active" : ""} ${k === "drafts" && l.length ? "alert" : ""}" data-wa="tab" data-tab="${k}">${label}<span class="n">${l.length}</span></button>`).join("")}</div>
-    <div class="card">${list.length ? list.slice(0, 120).map((m) => rowHtml(m)).join("") : `<div class="empty">${{
+    <div class="seg fu-tabs">${Object.entries(tabs).map(([k, [label, l]]) => `<button type="button" class="seg-btn ${W.tab === k ? "active" : ""} ${k === "drafts" && l.length ? "alert" : ""}" data-wa="tab" data-tab="${k}">${label}<span class="n">${l.length}</span></button>`).join("")}<button type="button" class="seg-btn ${W.tab === "mine" ? "active" : ""}" data-wa="tab" data-tab="mine">My messages<span class="n">${own}</span></button></div>
+    ${W.tab === "mine" ? mineHtml() : `<div class="card">${list.length ? list.slice(0, 120).map((m) => rowHtml(m)).join("") : `<div class="empty">${{
       drafts: s.mode === "auto" ? "Automatic mode: nothing waits for approval." : "No messages waiting. New ones appear when a follow-up becomes due.",
       scheduled: "Nothing queued.", history: "Nothing sent yet.", replies: "No client replies yet.",
-    }[W.tab]}</div>`}</div>`;
+    }[W.tab]}</div>`}</div>`}`;
+}
+
+const tplList = () => { if (!W.tpl) W.tpl = (W.s.templates || []).length ? [...W.s.templates] : [""]; return W.tpl; };
+function mineHtml() {
+  const own = (W.s.templates || []).length;
+  return `<form class="card" data-wa-form="mine">
+    <div class="card-h"><h3>My messages</h3><span class="spacer"></span><span class="badge ${own ? "done" : ""}">${own ? "In use" : "Empty: AI writes"}</span></div>
+    <div class="card-b form">
+      <p class="tiny muted">Write your own follow-up messages here. Follow-ups then use these, word for word, instead of AI-written ones. Each client gets one they have not had before. Write <b>{name}</b> for the client's name and <b>{country}</b> for their country. Several different messages are safer: WhatsApp may block a number that sends the same text again and again.</p>
+      ${tplList().map((t, i) => `<div style="display:grid;gap:6px"><div class="row"><strong class="tiny">Message ${i + 1}</strong><span class="spacer"></span><button type="button" class="btn sm" data-wa="tpl-del" data-i="${i}">Remove</button></div>
+        <textarea rows="4" maxlength="1800" data-wa-tpl="${i}" style="width:100%" placeholder="Hello {name}, have you decided about {country}? I am here if you have any question.">${esc(t)}</textarea></div>`).join("")}
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn" data-wa="tpl-add">Add another message</button><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>
+    </div></form>`;
 }
 
 function rowHtml(m) {
@@ -269,6 +283,8 @@ document.addEventListener("click", async (ev) => {
   el.disabled = true;
   try {
     if (a === "tab") { W.tab = el.dataset.tab; paint(); }
+    else if (a === "tpl-add") { if (tplList().length >= 30) { toast("30 messages is the limit", true); return; } W.tpl.push(""); paint(); }
+    else if (a === "tpl-del") { tplList().splice(Number(el.dataset.i), 1); if (!W.tpl.length) W.tpl.push(""); paint(); }
     else if (a === "setup") { W.showSetup = !W.showSetup; paint(); }
     else if (a === "toggle") {
       if (!W.s.enabled) {
@@ -325,6 +341,11 @@ async function pollConnected() {
   polling = false;
 }
 
+document.addEventListener("input", (ev) => {
+  const ta = ev.target.closest && ev.target.closest("[data-wa-tpl]");
+  if (ta) tplList()[Number(ta.dataset.waTpl)] = ta.value; // kept while the page repaints
+});
+
 document.addEventListener("submit", async (ev) => {
   const form = ev.target.closest("[data-wa-form]");
   if (!form) return;
@@ -344,6 +365,14 @@ document.addEventListener("submit", async (ev) => {
       });
       toast("Saved");
       if (W.s.evo_url) refreshState(true);
+    } else if (form.dataset.waForm === "mine") {
+      const list = tplList().map((t) => t.trim()).filter(Boolean);
+      const waiting = W.msgs.filter((m) => m.kind === "followup" && m.status === "draft").length;
+      const redo = waiting > 0 && confirm(`Write the ${waiting} waiting draft(s) again ${list.length ? "with your messages" : "with AI"}?\n\nNothing is sent.`);
+      W.tpl = null;
+      try { await save({ templates: list }); } catch (e) { W.tpl = list; throw e; }
+      toast("Saved");
+      if (redo) { await call("redraft"); await load(false); }
     } else {
       await save({ style_notes: String(fd.style_notes || "").slice(0, 3000), signoff: String(fd.signoff || "").slice(0, 200) });
       toast("Saved");
