@@ -52,3 +52,30 @@ export function pickTemplate(templates, client, sentBodies = [], used = new Map(
   used.set(rows[0].t, rows[0].n + 1);
   return rows[0].body;
 }
+
+// ---------------------------------------------------------------- is this number really this person?
+function near(a, b) {
+  if (a === b || (a.length >= 4 && b.length >= 4 && a.slice(0, 4) === b.slice(0, 4))) return true;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length] <= (Math.min(a.length, b.length) >= 5 ? 2 : 1); // Tayyab / Tayab, Usama / Osama
+}
+const words = (s) => String(s || "").toLowerCase().split(/[^a-z']+/).filter((w) => w.length > 2 && !PREFIX.has(w) && !NOT_NAME.has(w));
+
+/** The name the notes use for the client when it does not fit the saved name, else "". ignore = the consultant's own name. */
+export function nameWarning(clientName, notes, ignore = "") {
+  const saved = words(clientName);
+  const skip = new Set(words(ignore));
+  if (!saved.length) return "";
+  const found = [];
+  for (const m of String(notes || "").matchAll(/(?:\b(?:Mr|Mrs|Ms|Miss)\.?[ \t]+|\bClient Name:[ \t]*)((?:[A-Z][a-z']+[ \t]*){1,3})/g)) {
+    const w = words(m[1]).filter((x) => !["client", "not", "provided", "mentioned", "unknown", "and", "the"].includes(x));
+    if (w.length && !w.some((x) => skip.has(x))) found.push({ w, text: m[1].trim() });
+  }
+  if (!found.length || found.some((f) => f.w.some((x) => saved.some((y) => near(x, y))))) return "";
+  return found[0].text;
+}

@@ -14,7 +14,7 @@
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, normalizePhone, zonedToDate } from "./ai-core.js";
-import { cleanTemplates, pickTemplate } from "./templates.js";
+import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -322,13 +322,13 @@ async function analyzeReplies(s: S, ai: Awaited<ReturnType<typeof settingsFor>>,
 // ---------------------------------------------------------------- 2. plan messages for follow-ups that are due
 async function dropStaleDrafts(s: S) {
   // the follow-up was done, moved or deleted in the CRM after its draft was written
-  const { data: drafts } = await db.from("wa_messages").select("id,client_id,for_followup_at")
+  const { data: drafts } = await db.from("wa_messages").select("id,client_id,phone,for_followup_at")
     .eq("owner_id", s.user_id).eq("kind", "followup").eq("status", "draft").limit(200);
   if (!drafts?.length) return;
-  const { data: cl, error } = await db.from("clients").select("id,status,followup_at").in("id", drafts.map((m) => m.client_id).filter(Boolean));
+  const { data: cl, error } = await db.from("clients").select("id,status,phone,followup_at").in("id", drafts.map((m) => m.client_id).filter(Boolean));
   if (error) return;
-  const at = new Map((cl ?? []).filter((c) => c.status === "Pending" && c.followup_at).map((c) => [c.id, new Date(c.followup_at).getTime()]));
-  const stale = drafts.filter((m) => at.get(m.client_id) !== new Date(m.for_followup_at).getTime()).map((m) => m.id);
+  const at = new Map((cl ?? []).filter((c) => c.status === "Pending" && c.followup_at).map((c) => [c.id, `${linkedPhone(c.phone)}|${new Date(c.followup_at).getTime()}`]));
+  const stale = drafts.filter((m) => at.get(m.client_id) !== `${m.phone}|${new Date(m.for_followup_at).getTime()}`).map((m) => m.id);
   if (stale.length) {
     await db.from("wa_messages").update({ status: "cancelled", error: "The follow-up was done or moved in the CRM", updated_at: new Date().toISOString() })
       .in("id", stale).eq("status", "draft");
@@ -366,16 +366,19 @@ async function plan(s: S, ai:Awaited<ReturnType<typeof settingsFor>>, deadline: 
       await db.from("wa_messages").insert({ ...base, status: "skipped", error: "Talked on WhatsApp in the last 20 hours" });
       continue;
     }
+    const { data: calls } = await db.from("call_logs").select("call_date,crm_notes").eq("owner_id", s.user_id).eq("client_phone", c.phone).order("call_date", { ascending: false }).limit(2);
+    // the notes call this client by another name: never send that by itself, the user checks it first
+    const other = nameWarning(c.client_name, [c.discussion_notes, ...(calls ?? []).map((k) => k.crm_notes)].join("\n"), ai.me);
+    const status = s.mode === "auto" && !other ? "scheduled" : "draft";
+    const error = other ? `Check the name: saved as "${c.client_name}", but the notes say "${other}"`.slice(0, 300) : "";
     if (own.length) {
       const body = pickTemplate(own, c, history.filter((m) => m.direction === "out").map((m) => m.body), used);
       if (!body) continue;
       made++;
-      const status = s.mode === "auto" ? "scheduled" : "draft";
-      const ins = await db.from("wa_messages").insert({ ...base, status, body: body.slice(0, 2000) });
+      const ins = await db.from("wa_messages").insert({ ...base, status, error, body: body.slice(0, 2000) });
       if (!ins.error && status === "draft") drafts++;
       continue;
     }
-    const { data: calls } = await db.from("call_logs").select("call_date,crm_notes").eq("owner_id", s.user_id).eq("client_phone", c.phone).order("call_date", { ascending: false }).limit(2);
     let w;
     try { w = await writeMessage(ai, s, c, history, (calls ?? []) as Array<{ call_date: string; crm_notes: string }>, others, new Date(sendAt)); }
     catch (e) { await setErr(s.user_id, `Writing a message failed: ${(e as Error).message}`); break; }
@@ -384,8 +387,7 @@ async function plan(s: S, ai:Awaited<ReturnType<typeof settingsFor>>, deadline: 
       await db.from("wa_messages").insert({ ...base, status: "skipped", body: w.message, error: `AI: ${w.reason || "nothing to follow up"}`.slice(0, 300) });
       continue;
     }
-    const status = s.mode === "auto" ? "scheduled" : "draft";
-    const ins = await db.from("wa_messages").insert({ ...base, status, body: w.message.slice(0, 2000) });
+    const ins = await db.from("wa_messages").insert({ ...base, status, error, body: w.message.slice(0, 2000) });
     if (!ins.error) others.unshift(w.message.slice(0, 160));
     if (!ins.error && status === "draft") drafts++;
   }
@@ -450,6 +452,7 @@ async function sendOne(s: S, m: Msg, tz: string): Promise<string> {
     if (c.status !== "Pending" || !c.followup_at || new Date(c.followup_at).getTime() !== new Date(m.for_followup_at!).getTime()) {
       return fail("cancelled", "The follow-up was done or moved in the CRM");
     }
+    if (linkedPhone(c.phone) !== normalizePhone(m.phone)) return fail("cancelled", "The client's number was changed in the CRM");
     const { data: lastIn } = await db.from("wa_messages").select("id").eq("client_id", c.id).eq("direction", "in").gte("created_at", m.created_at).limit(1);
     if (lastIn?.length) return fail("cancelled", "Client wrote on WhatsApp meanwhile");
   }

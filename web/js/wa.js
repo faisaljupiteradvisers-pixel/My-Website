@@ -150,6 +150,7 @@ function rowHtml(m) {
   const c = clientOf(m.client_id);
   const head = `<div class="row" style="gap:8px;flex-wrap:wrap">
       <strong ${c ? `data-action="open-client" data-id="${c.id}" style="cursor:pointer;text-decoration:underline dotted"` : ""}>${esc(nameOf(m))}</strong>
+      ${m.phone ? `<span class="tiny muted">${esc(displayPhone(m.phone))}</span>` : ""}
       <span class="badge ${ST_CLASS[m.status] || ""}">${ST_LABEL[m.status] || esc(m.status)}</span>
       <span class="tiny muted">${m.direction === "in" ? `received ${esc(when(m.created_at))}`
         : m.status === "sent" ? `sent ${esc(when(m.sent_at))}`
@@ -159,6 +160,7 @@ function rowHtml(m) {
   if (m.status === "draft") {
     return `<div style="padding:12px 16px;border-top:1px solid var(--border);display:grid;gap:8px">
       ${head}
+      ${m.error ? `<span class="tiny" style="color:var(--red)">${esc(m.error)}</span>` : ""}
       <textarea rows="4" data-wa-body="${m.id}" style="width:100%">${esc(m.body)}</textarea>
       <div class="row" style="gap:6px;flex-wrap:wrap">
         <button class="btn sm primary" data-wa="approve" data-id="${m.id}">${ico("check", 14)}Approve (random time)</button>
