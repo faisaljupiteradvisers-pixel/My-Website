@@ -132,7 +132,7 @@ function html() {
     }[W.tab]}</div>`}</div>
     ${mineHtml()}
     <div class="card"><div class="card-h"><h3>WhatsApp assistant</h3></div><div class="card-b">
-      <p class="tiny muted">On the linked number open WhatsApp and the chat <b>Message yourself</b>. Send a voice note or text there, for example “Usama ka follow-up Friday 3 baje rakh do, us ne kaha documents ready hain”. The CRM is updated and the answer comes in the same chat. Write <b>undo</b> to take the last change back.</p></div></div>`;
+      <p class="tiny muted">On the linked number open WhatsApp and the chat <b>Message yourself</b>. Send a voice note or text there, for example “Usama ka follow-up Friday 3 baje rakh do, us ne kaha documents ready hain”. It can add, change or delete clients, move follow-ups and webinars, write and approve messages, change the agent settings and answer questions. Sending to a client right now, deleting, or changing many clients at once needs your <b>haan</b> first. Write <b>undo</b> to take the last change back.</p></div></div>`;
 }
 
 const tplList = () => { if (!W.tpl) W.tpl = [...(W.s.templates || [])]; while (W.tpl.length < 4) W.tpl.push(""); return W.tpl; };

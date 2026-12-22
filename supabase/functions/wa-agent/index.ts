@@ -16,7 +16,7 @@ import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
-import { assistantPrompt, canUndo, isSelfChat, MARK, planUpdate } from "./assistant.js";
+import { assistantPrompt, canUndo, cleanSettings, confirmText, isSelfChat, MARK, planUpdate } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -324,16 +324,24 @@ async function analyzeReplies(s: S, ai: Awaited<ReturnType<typeof settingsFor>>,
 // ---------------------------------------------------------------- 2. plan messages for follow-ups that are due
 async function dropStaleDrafts(s: S) {
   // the follow-up was done, moved or deleted in the CRM after its draft was written
-  const { data: drafts } = await db.from("wa_messages").select("id,client_id,phone,for_followup_at")
-    .eq("owner_id", s.user_id).eq("kind", "followup").eq("status", "draft").limit(200);
+  const { data: drafts } = await db.from("wa_messages").select("id,client_id,phone,for_followup_at,by_user,status")
+    .eq("owner_id", s.user_id).eq("kind", "followup").or("status.eq.draft,and(status.eq.scheduled,by_user.eq.true)").limit(200);
   if (!drafts?.length) return;
   const { data: cl, error } = await db.from("clients").select("id,status,phone,followup_at").in("id", drafts.map((m) => m.client_id).filter(Boolean));
   if (error) return;
   const at = new Map((cl ?? []).filter((c) => c.status === "Pending" && c.followup_at).map((c) => [c.id, `${linkedPhone(c.phone)}|${new Date(c.followup_at).getTime()}`]));
+  // a message the user dictated is kept: it moves to the client's new follow-up time
+  for (const m of drafts.filter((x) => x.by_user)) {
+    const c = (cl ?? []).find((x) => x.id === m.client_id);
+    if (c?.status === "Pending" && c.followup_at && linkedPhone(c.phone) && at.get(c.id) !== `${m.phone}|${new Date(m.for_followup_at).getTime()}`) {
+      const r = await db.from("wa_messages").update({ for_followup_at: c.followup_at, phone: linkedPhone(c.phone), send_at: null, updated_at: new Date().toISOString() }).eq("id", m.id).in("status", ["draft", "scheduled"]);
+      if (!r.error) { m.for_followup_at = c.followup_at; m.phone = linkedPhone(c.phone); }
+    }
+  }
   const stale = drafts.filter((m) => at.get(m.client_id) !== `${m.phone}|${new Date(m.for_followup_at).getTime()}`).map((m) => m.id);
   if (stale.length) {
     await db.from("wa_messages").update({ status: "cancelled", error: "The follow-up was done or moved in the CRM", updated_at: new Date().toISOString() })
-      .in("id", stale).eq("status", "draft");
+      .in("id", stale).in("status", ["draft", "scheduled"]);
   }
 }
 
@@ -555,6 +563,151 @@ function textOf(msg: Record<string, any> | undefined): string {
 }
 
 // ---------------------------------------------------------------- assistant: commands from the user's own chat
+type Full = Client & Record<string, any>;
+
+/** Does what was ordered; returns what changed (for undo) and the lines to answer with. */
+async function carryOut(s: S, tz: string, slots: string[], clients: Full[], waiting: Msg[], ups: Array<Record<string, any>>, set: Record<string, any> | null, cmdId: number) {
+  const uid = s.user_id;
+  const byId = new Map(clients.map((c) => [c.id, c]));
+  const changes: Array<Record<string, unknown>> = [], out: string[] = [];
+  for (const [n, u] of ups.entries()) {
+    let c = byId.get(Number(u.client_id));
+    const isNew = !c && !u.client_id && !!String(u.create?.name || "").trim();
+    if (!c && !isNew) { out.push("Ek client list mein nahi mila, us par kuch nahi kiya."); continue; }
+    if (c && u.delete === true) {
+      const r = await db.from("clients").delete().eq("id", c.id).eq("owner_id", uid).select("*").single();
+      if (r.error) { out.push(`${c.client_name}: delete nahi hua (${r.error.message})`); continue; }
+      changes.push({ type: "deleted", name: c.client_name, row: r.data });
+      await db.from("wa_messages").update({ status: "cancelled", error: "Client was deleted", updated_at: new Date().toISOString() }).in("id", waiting.filter((m) => m.client_id === c!.id).map((m) => m.id)).in("status", ["draft", "scheduled"]);
+      out.push(`🗑 *${c.client_name}* delete kar diya`);
+      continue;
+    }
+    const p = planUpdate(u, c ?? {}, { tz, slots });
+    const label = (x: Full) => `*${x.client_name}*${/^\d/.test(x.phone || "") ? ` (…${x.phone!.slice(-4)})` : ""}`;
+    if (isNew) {
+      const name = String(u.create.name).trim().slice(0, 120), phone = normalizePhone(u.create.phone);
+      const dup = phone && clients.find((x) => x.phone === phone);
+      if (dup) { out.push(`Yeh number pehle se ${dup.client_name} ka hai, naya client nahi banaya.`); continue; }
+      const r = await db.from("clients").insert({ owner_id: uid, client_name: name, visa_country: String(u.create.country || "").slice(0, 80), phone: phone || `unlinked_wa_${cmdId}_${n}`, status: "Pending", ...p.fields }).select("*").single();
+      if (r.error) { out.push(`${name}: save nahi hua (${r.error.message})`); continue; }
+      c = r.data as Full;
+      changes.push({ client_id: c.id, name, before: null, after: p.fields });
+      p.lines.unshift(`Naya client${phone ? "" : ", number nahi hai"}`);
+    } else {
+      if (u.followup_done === true && !p.fields.followup_at && p.fields.status !== "Done") {
+        const day = shortDate(new Date(), tz);
+        const nx = nextStepFields(c!, tz, `[${day}] Follow-up done${u.note ? `: ${String(u.note).trim()}` : ""}`) as Record<string, any>;
+        Object.assign(p.fields, nx);
+        p.lines.push(nx.status === "Done" ? "Follow-up mukammal, agla koi step nahi" : `Follow-up mukammal, agla: ${nx.followup_date} ${nx.followup_time}`);
+      }
+      if (p.fields.phone && clients.some((x) => x.id !== c!.id && x.phone === p.fields.phone)) {
+        p.problems.push(`Number ${p.fields.phone} pehle se kisi aur client ka hai, nahi badla`);
+        p.lines = p.lines.filter((x: string) => !x.startsWith("Number:")); delete p.fields.phone;
+      }
+      if (Object.keys(p.fields).length) {
+        const old = Object.fromEntries(Object.keys(p.fields).map((k) => [k, c![k] ?? null]));
+        const r = await db.from("clients").update(p.fields).eq("id", c!.id).eq("owner_id", uid);
+        if (r.error) { out.push(`${label(c!)}: save nahi hua (${r.error.message})`); continue; }
+        Object.assign(c!, p.fields);
+        changes.push({ client_id: c!.id, name: c!.client_name, before: old, after: p.fields });
+      }
+    }
+    const cl = c!;
+    let msg = waiting.find((m) => m.client_id === cl.id);
+    // a message he dictated earlier moves along with the follow-up
+    if (msg && (p.fields.followup_at || p.fields.phone)) await dropStaleDrafts(s);
+    const text = String(u.message?.text || "").trim().slice(0, 2000);
+    const phone = linkedPhone(cl.phone);
+    if (text && !phone) p.problems.push("Is client ka number nahi hai, message nahi rakha");
+    else if (text && u.message.send === "now") {
+      const m = await db.from("wa_messages").insert({ owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "chat", status: "sending", body: text, by_user: true }).select("*").single();
+      const r = m.error ? `failed: ${m.error.message}` : await sendOne(s, m.data as Msg, tz);
+      if (r === "sent") { p.lines.push(`📤 Bhej diya: "${text}"`); changes.push({ type: "sent", name: cl.client_name }); }
+      else {
+        // never let it go out later by itself
+        if (!m.error) await db.from("wa_messages").update({ status: "failed" }).eq("id", (m.data as Msg).id).eq("status", "scheduled");
+        p.problems.push(`Message nahi gaya (${r})`);
+      }
+    } else if (text) {
+      if (cl.status !== "Pending" || !cl.followup_at) p.problems.push(`Message nahi rakha: pehle follow-up ka din batayein. Message: "${text}"`);
+      else {
+        const go = u.message.send === "approve" || s.mode === "auto";
+        const row = { owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "followup", for_followup_at: cl.followup_at, status: go ? "scheduled" : "draft", send_at: null, body: text, error: "", by_user: true, updated_at: new Date().toISOString() };
+        const { data: ex } = await db.from("wa_messages").select("*").eq("client_id", cl.id).eq("kind", "followup").eq("for_followup_at", cl.followup_at).maybeSingle();
+        if (ex && ["sent", "sending"].includes(ex.status)) p.problems.push("Is follow-up ka message ja chuka hai");
+        else {
+          const r = ex ? await db.from("wa_messages").update(row).eq("id", ex.id).in("status", ["draft", "scheduled", "failed", "skipped", "cancelled"]).select("id") : await db.from("wa_messages").insert(row).select("id");
+          if (r.error || !r.data?.length) p.problems.push("Message save nahi hua");
+          else {
+            changes.push({ type: "message", name: cl.client_name, id: r.data[0].id, before: ex ? { body: ex.body, status: ex.status, error: ex.error, by_user: ex.by_user } : null });
+            p.lines.push(`${go ? "Message approve hai, follow-up ke waqt jayega" : "Message draft mein rakh diya"}: "${text}"`);
+            if (go && !s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
+          }
+        }
+      }
+    } else if (u.waiting_message === "approve" || u.waiting_message === "skip") {
+      if (!msg) p.problems.push("Is client ka koi message intezar mein nahi");
+      else {
+        const r = await db.from("wa_messages").update({ status: u.waiting_message === "skip" ? "skipped" : "scheduled", error: "", send_at: null, updated_at: new Date().toISOString() }).eq("id", msg.id).in("status", ["draft", "scheduled"]).select("id");
+        if (r.error || !r.data?.length) p.problems.push("Message ab tabdeel nahi ho sakta");
+        else {
+          changes.push({ type: "message", name: cl.client_name, id: msg.id, before: { body: msg.body, status: "draft", error: "" } });
+          p.lines.push(u.waiting_message === "skip" ? "Message rok diya" : "Message approve, follow-up ke waqt jayega");
+          if (u.waiting_message === "approve" && !s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
+        }
+      }
+    }
+    out.push([`${p.lines.length ? "✅ " : ""}${label(cl)}`, ...p.lines, ...p.problems.map((x: string) => `⚠️ ${x}`)].join("\n"));
+  }
+  const f = cleanSettings(set) as Record<string, unknown>;
+  const add = String(set?.add_message || "").trim().slice(0, 1800);
+  if (add) f.templates = [...cleanTemplates(s.templates), add].slice(0, 30);
+  if (Object.keys(f).length) {
+    const old = Object.fromEntries(Object.keys(f).map((k) => [k, (s as Record<string, unknown>)[k] ?? null]));
+    const r = await db.from("wa_settings").update(f).eq("user_id", uid);
+    if (r.error) out.push(`Settings save nahi hui (${r.error.message})`);
+    else {
+      changes.push({ type: "settings", before: old });
+      const names: Record<string, string> = { enabled: "Agent", mode: "Mode", daily_cap: "Rozana limit", start_hour: "Shuru ka waqt", end_hour: "Khatam ka waqt" };
+      out.push(["✅ *Settings*", ...Object.entries(f).map(([k, v]) => k === "templates" ? `My messages mein add: "${add}"` : `${names[k]}: ${v === true ? "ON" : v === false ? "OFF" : v}`)].join("\n"));
+    }
+  }
+  return { changes, out };
+}
+
+async function undoLast(s: S) {
+  const uid = s.user_id;
+  const { data: last } = await db.from("wa_commands").select("*").eq("owner_id", uid).eq("status", "done").order("id", { ascending: false }).limit(1);
+  const cmd = last?.[0];
+  if (!cmd) return "Wapas lene ke liye koi tabdeeli nahi mili.";
+  const out: string[] = [];
+  for (const x of [...(cmd.changes as Array<Record<string, any>>)].reverse()) {
+    if (x.type === "settings") {
+      const r = await db.from("wa_settings").update(x.before).eq("user_id", uid);
+      out.push(r.error ? "Settings wapas nahi ho saki" : "Settings pehle jaisi kar di");
+    } else if (x.type === "sent") {
+      out.push(`${x.name}: message ja chuka hai, wapas nahi ho sakta. WhatsApp mein "Delete for everyone" karein`);
+    } else if (x.type === "deleted") {
+      const r = await db.from("clients").insert(x.row);
+      out.push(r.error ? `${x.name}: wapas nahi aa saka (${r.error.message})` : `${x.name}: wapas aa gaya`);
+    } else if (x.type === "message") {
+      const q = x.before
+        ? await db.from("wa_messages").update({ ...x.before, send_at: null, updated_at: new Date().toISOString() }).eq("id", x.id).eq("owner_id", uid).in("status", ["draft", "scheduled", "skipped"]).select("id")
+        : await db.from("wa_messages").delete().eq("id", x.id).eq("owner_id", uid).in("status", ["draft", "scheduled"]).select("id");
+      out.push(q.data?.length ? `${x.name}: message pehle jaisa` : `${x.name}: message wapas nahi ho saka (shayad ja chuka hai)`);
+    } else if (!x.before) out.push(`${x.name}: naya client hai, hatana ho to "delete" bolein`);
+    else {
+      const { data: cur } = await db.from("clients").select("*").eq("id", x.client_id).eq("owner_id", uid).maybeSingle();
+      if (!canUndo(x as any, cur)) { out.push(`${x.name}: baad mein phir badla gaya, is liye nahi chhera`); continue; }
+      const r = await db.from("clients").update(x.before).eq("id", x.client_id).eq("owner_id", uid);
+      out.push(r.error ? `${x.name}: wapas nahi ho saka` : `${x.name}: pehle jaisa kar diya`);
+    }
+  }
+  await dropStaleDrafts(s);
+  await db.from("wa_commands").update({ status: "undone" }).eq("id", cmd.id);
+  return out.join("\n");
+}
+
 async function command(s: S, d: Record<string, any>, own: string) {
   const uid = s.user_id;
   const evoId = String(d.key?.id || "");
@@ -598,62 +751,59 @@ async function command(s: S, d: Record<string, any>, own: string) {
     const slots = (sl.data ?? []).map((x) => String(x.slot));
     const fmt = (iso: string) => `${new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso))} (${Math.round((Date.now() - new Date(iso).getTime()) / MIN)} min ago)`;
     const seen = new Set<number>();
-    const j = await askGeminiJson(assistantPrompt({
+    const [dr, pv] = await Promise.all([
+      db.from("wa_messages").select("*").eq("owner_id", uid).eq("kind", "followup").in("status", ["draft", "scheduled"]).order("for_followup_at", { ascending: true }).limit(100),
+      db.from("wa_commands").select("id,status,reply,pending,created_at").eq("owner_id", uid).lt("id", ins.data.id).order("id", { ascending: false }).limit(1),
+    ]);
+    const waiting = (dr.data ?? []) as Msg[];
+    const before = pv.data?.[0];
+    const asked = before?.status === "asked" && before.pending && Date.now() - new Date(before.created_at).getTime() < 30 * MIN ? before : null;
+    const ask = async (details: string) => await askGeminiJson(assistantPrompt({
       now: new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, dateStyle: "full", timeStyle: "short" }).format(new Date()),
       calendar: calendar(ai.tz), clients, slots, text: raw, voice: !!sound, processing: !!jb.data?.length,
       calls: (lg.data ?? []).map((k) => ({ when: fmt(new Date(new Date(k.call_date).getTime() + (k.duration_sec || 0) * 1000).toISOString()), client_id: clients.find((c) => c.phone === k.client_phone)?.id, name: k.client_name })),
-      chats: (ch.data ?? []).filter((m) => !seen.has(m.client_id) && seen.add(m.client_id)).slice(0, 5).map((m) => ({ when: fmt(m.created_at), client_id: m.client_id, name: byId.get(m.client_id)?.client_name ?? "?" })),
-      history: (hs.data ?? []).reverse(),
+      chats: (ch.data ?? []).filter((m) => { const x = !seen.has(m.client_id); seen.add(m.client_id); return x; }).slice(0, 5).map((m) => ({ when: fmt(m.created_at), client_id: m.client_id, name: byId.get(m.client_id)?.client_name ?? "?" })),
+      history: [...(hs.data ?? [])].reverse(), drafts: waiting,
+      settings: `${s.enabled ? "ON" : "OFF"}, mode ${s.mode}, max ${s.daily_cap} a day, ${s.start_hour}:00-${s.end_hour}:00, ${cleanTemplates(s.templates).length} own messages`,
+      pending: asked ? String(asked.reply) : "", details,
     }), { key: ai.key, model: ai.model, temperature: 0.1, audio: sound, timeoutMs: 40_000 }) as Record<string, any>;
+    let j = await ask("");
+    if (j.intent === "lookup") {
+      const parts: string[] = [];
+      for (const id of (Array.isArray(j.lookup) ? j.lookup : []).slice(0, 5)) {
+        const c = byId.get(Number(id));
+        if (!c) continue;
+        const [k, m] = await Promise.all([
+          db.from("call_logs").select("call_date,crm_notes").eq("owner_id", uid).eq("client_phone", c.phone).order("call_date", { ascending: false }).limit(2),
+          db.from("wa_messages").select("direction,body,created_at").eq("client_id", c.id).in("status", ["sent", "received"]).order("created_at", { ascending: false }).limit(12),
+        ]);
+        parts.push(`CLIENT ${c.id} ${c.client_name}, number ${/^\d/.test(c.phone || "") ? c.phone : "none"}, lead ${c.lead_quality || "?"}\nNotes: ${String(c.discussion_notes || "").slice(0, 2500)}\nCalls:\n${(k.data ?? []).map((x) => `[${x.call_date.slice(0, 10)}] ${String(x.crm_notes || "").slice(0, 1800)}`).join("\n") || "(none)"}\nWhatsApp (newest first):\n${(m.data ?? []).map((x) => `${x.direction === "in" ? "CLIENT" : "US"} ${x.created_at.slice(0, 10)}: ${String(x.body).slice(0, 300)}`).join("\n") || "(none)"}`);
+      }
+      j = await ask(parts.join("\n\n") || "(no such client)");
+    }
     const heard = { body: String(sound ? j.heard || "" : raw).slice(0, 4000) };
 
-    if (j.intent === "undo") {
-      const { data: last } = await db.from("wa_commands").select("*").eq("owner_id", uid).eq("status", "done").order("created_at", { ascending: false }).limit(1);
-      const cmd = last?.[0];
-      if (!cmd) return await finish("answered", "Wapas lene ke liye koi tabdeeli nahi mili.", heard);
-      const out: string[] = [];
-      for (const x of cmd.changes as Array<Record<string, any>>) {
-        if (!x.before) { out.push(`${x.name}: naya client CRM se khud delete karein`); continue; }
-        const { data: cur } = await db.from("clients").select("*").eq("id", x.client_id).eq("owner_id", uid).maybeSingle();
-        if (!canUndo(x as any, cur)) { out.push(`${x.name}: baad mein phir badla gaya, is liye nahi chhera`); continue; }
-        const r = await db.from("clients").update(x.before).eq("id", x.client_id).eq("owner_id", uid);
-        out.push(r.error ? `${x.name}: wapas nahi ho saka` : `${x.name}: pehle jaisa kar diya`);
-      }
-      await db.from("wa_commands").update({ status: "undone" }).eq("id", cmd.id);
-      return await finish("answered", out.join("\n"), heard);
+    if (j.intent === "undo") return await finish("answered", await undoLast(s), heard);
+    if (j.intent === "cancel") {
+      if (asked) await db.from("wa_commands").update({ status: "answered", pending: null }).eq("id", asked.id);
+      return await finish("answered", "Theek hai, kuch nahi kiya.", heard);
     }
-    const ups = (Array.isArray(j.updates) ? j.updates : []).slice(0, 10) as Array<Record<string, any>>;
-    if (j.intent === "question" && j.answer) return await finish("answered", String(j.answer), heard);
-    if (j.intent !== "update" || !ups.length) return await finish("asked", String(j.ask || "Samajh nahi aaya. Client ka naam aur kaam dobara batayein."), heard);
-
-    const changes: Array<Record<string, unknown>> = [], out: string[] = [];
-    for (const u of ups) {
-      let c = byId.get(Number(u.client_id)) as (Client & Record<string, any>) | undefined;
-      const isNew = !c && !u.client_id && !!String(u.create?.name || "").trim();
-      if (!c && !isNew) { out.push("Ek client list mein nahi mila, us par kuch nahi kiya."); continue; }
-      const p = planUpdate(u, c ?? {}, { tz: ai.tz, slots });
-      if (isNew) {
-        const name = String(u.create.name).trim().slice(0, 120), phone = normalizePhone(u.create.phone);
-        const dup = phone && clients.find((x) => x.phone === phone);
-        if (dup) { out.push(`Yeh number pehle se ${dup.client_name} ka hai, naya client nahi banaya.`); continue; }
-        const r = await db.from("clients").insert({ owner_id: uid, client_name: name, visa_country: String(u.create.country || "").slice(0, 80), phone: phone || `unlinked_wa_${ins.data.id}_${changes.length}`, status: "Pending", ...p.fields }).select("*").single();
-        if (r.error) { out.push(`${name}: save nahi hua (${r.error.message})`); continue; }
-        c = r.data;
-        changes.push({ client_id: c!.id, name, before: null, after: p.fields });
-        out.push([`✅ *${name}* (naya client${phone ? "" : ", number nahi hai"})`, ...p.lines, ...p.problems.map((x) => `⚠️ ${x}`)].join("\n"));
-        continue;
-      }
-      const label = `*${c!.client_name}*${/^\d/.test(c!.phone || "") ? ` (…${c!.phone!.slice(-4)})` : ""}`;
-      if (Object.keys(p.fields).length) {
-        const before = Object.fromEntries(Object.keys(p.fields).map((k) => [k, c![k] ?? null]));
-        const r = await db.from("clients").update(p.fields).eq("id", c!.id).eq("owner_id", uid);
-        if (r.error) { out.push(`${label}: save nahi hua (${r.error.message})`); continue; }
-        Object.assign(c!, p.fields);
-        changes.push({ client_id: c!.id, name: c!.client_name, before, after: p.fields });
-      }
-      out.push([`${p.lines.length ? "✅ " : ""}${label}`, ...p.lines, ...p.problems.map((x) => `⚠️ ${x}`)].join("\n"));
+    let ups = (Array.isArray(j.updates) ? j.updates : []).slice(0, 40) as Array<Record<string, any>>;
+    let set = j.settings as Record<string, any> | null;
+    if (j.intent === "confirm") {
+      // the stored order is carried out, not a new reading of it; it can be used once
+      const { data: mine } = asked ? await db.from("wa_commands").update({ status: "answered", pending: null }).eq("id", asked.id).eq("status", "asked").select("id") : { data: null };
+      if (!mine?.length) return await finish("asked", "Kis cheez ke liye haan? Dobara batayein.", heard);
+      ups = asked!.pending.updates; set = asked!.pending.settings;
+    } else {
+      if (j.intent === "question" && j.answer) return await finish("answered", String(j.answer), heard);
+      const hasSet = set && typeof set === "object" && (Object.keys(cleanSettings(set)).length || set.add_message);
+      if (j.intent !== "update" || (!ups.length && !hasSet)) return await finish("asked", String(j.ask || j.answer || "Samajh nahi aaya. Client ka naam aur kaam dobara batayein."), heard);
+      const q = confirmText(ups, set, byId);
+      if (q) return await finish("asked", `${q}\n\nKar dun? *haan* ya *nahi* likhein.`, { ...heard, pending: { updates: ups, settings: set } });
     }
-    await finish(changes.length ? "done" : "asked", `${out.join("\n\n")}${changes.length ? "\n\nGhalat ho to *undo* likhein." : ""}`, { ...heard, changes });
+    const { changes, out } = await carryOut(s, ai.tz, slots, clients, waiting, ups, set, ins.data.id);
+    await finish(changes.length ? "done" : "answered", `${out.join("\n\n") || "Kuch badalne ko nahi tha."}${changes.some((x) => x.type !== "sent") ? "\n\nGhalat ho to *undo* likhein." : ""}`, { ...heard, changes });
   } catch (e) {
     console.error("assistant", e);
     await finish("failed", `Yeh kaam mukammal nahi hua: ${(e as Error).message}`.slice(0, 300)).catch(() => null);
@@ -785,7 +935,7 @@ async function appAction(req: Request, body: Record<string, any>) {
     }
     if (a === "redraft") {
       // the user's own messages changed: write the waiting drafts again (approved and sent ones stay as they are)
-      const del = await db.from("wa_messages").delete().eq("owner_id", S0.user_id).eq("kind", "followup").eq("status", "draft").select("id");
+      const del = await db.from("wa_messages").delete().eq("owner_id", S0.user_id).eq("kind", "followup").eq("status", "draft").eq("by_user", false).select("id");
       if (del.error) throw del.error;
       const planned = S0.enabled ? await plan(S0, ai, Date.now() + 60_000) : 0;
       return Response.json({ removed: del.data?.length ?? 0, planned });
