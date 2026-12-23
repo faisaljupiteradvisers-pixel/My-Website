@@ -749,7 +749,7 @@ function viewApps() {
       <div class="card app-card">
         <div class="app-hero a1">${ico("smartphone", 26)}</div>
         <div class="card-b form">
-          <div><h3>FollowFK mobile app (Android)</h3><p class="tiny muted" style="margin:4px 0 0">One app for everything on your phone: log in with this same account, get your <strong>follow-up reminders</strong>, open your CRM, and record calls. When a call starts, a notification asks <strong>Save to CRM</strong> or <strong>Personal</strong>; saved calls become notes &amp; follow-ups, personal calls are never uploaded.${cfg.android_latest_name ? ` Latest version ${esc(cfg.android_latest_name)}.` : ""}</p></div>
+          <div><h3>FollowFK mobile app (Android)</h3><p class="tiny muted" style="margin:4px 0 0">One app for everything on your phone: log in with this same account, get your <strong>follow-up reminders</strong>, open your CRM, and record calls. Recording starts with the call. When the call ends, a notification asks <strong>Save to CRM</strong> or <strong>Personal</strong>; saved calls become notes &amp; follow-ups and the recording is then deleted from the phone, personal calls are never uploaded.${cfg.android_latest_name ? ` Latest version ${esc(cfg.android_latest_name)}.` : ""}</p></div>
           <a class="btn primary" href="${esc(apkUrl)}" download>${ico("download", 15)}Download Android app <span class="tiny" style="opacity:.8">(about 5 MB)</span></a>
           <details><summary>How to install &amp; set up (2 minutes)</summary>
             <ol class="tiny steps-list">
@@ -758,8 +758,8 @@ function viewApps() {
               <li>Open the file → allow <em>Install unknown apps</em> for Chrome → <strong>Install</strong>. If Play Protect asks, tap <em>More details → Install anyway</em>.</li>
               <li>Open <strong>FollowFK</strong> and log in with this same email and password.</li>
               <li>Do every step in the app's <strong>Setup</strong> list. It is tailored to your phone brand and Android version: permissions, call recordings folder, battery, autostart, and the phone's own <strong>auto call recording</strong>.</li>
-              <li>Make one test call longer than 20 seconds and tap <strong>Save to CRM</strong> on the notification (during the call or after it). In about a minute it appears under <a href="#/calls">Calls</a> with notes.</li>
-              <li>Want every call saved without asking? In the app, switch off <em>Ask after each call</em>.</li>
+              <li>Make one test call longer than 20 seconds and tap <strong>Save to CRM</strong> on the notification when the call ends. In about a minute it appears under <a href="#/calls">Calls</a> with notes.</li>
+              <li>Want every call saved without asking? In the app, switch off <em>Ask when a call ends</em>. To keep recordings on the phone, switch off <em>Delete a call recording from this phone when its CRM notes are ready</em>.</li>
               <li>Reminders: allow notifications when the app asks. Follow-up reminders come on this phone (not on the PC).</li>
             </ol>
             <p class="tiny muted">Android 10 and newer do not let any app record calls by itself. The app uses your phone's built-in call recorder (Samsung, Xiaomi, Oppo, Realme, Vivo, Tecno, Infinix and most others have it), and warns you if a call ended without a recording.</p>

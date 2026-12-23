@@ -49,12 +49,12 @@ object Recordings {
             Store.setLong(ctx, "last_native_at", modified)
             val who = nh.ifBlank { ph.ifBlank { name } }
             if (!Store.askMode(ctx)) {
-                Store.enqueue(ctx, item); Store.log(ctx, "Recording mili: $who"); added++
+                Store.enqueue(ctx, item); Store.log(ctx, "Recording found: $who"); added++
             } else {
                 val d = Store.decisionFor(ctx, modified, dur)
                 when {
                     d == null -> { Store.addPending(ctx, item); Store.log(ctx, "Recording found, waiting for your choice: $who") }
-                    d.save -> { Store.enqueue(ctx, item); Store.log(ctx, "Recording mili (Save): $who"); added++ }
+                    d.save -> { Store.enqueue(ctx, item); Store.log(ctx, "Recording found (Save): $who"); added++ }
                     else -> { Store.markSeen(ctx, key); Store.log(ctx, "Personal call, not uploaded: $who") }
                 }
             }
@@ -158,6 +158,55 @@ object Recordings {
         return nm to phone
     }
 
+    /** The newest call-log entry of the call that began at [started]: name, number, seconds talked (null = not written yet). */
+    fun lastCall(ctx: Context, started: Long): Triple<String, String, Int>? {
+        if (!DeviceHelper.granted(ctx, android.Manifest.permission.READ_CALL_LOG)) return null
+        return try {
+            ctx.contentResolver.query(CallLog.Calls.CONTENT_URI,
+                arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DATE, CallLog.Calls.DURATION),
+                "${CallLog.Calls.DATE} >= ?", arrayOf((started - 180_000L).toString()), "${CallLog.Calls.DATE} DESC")?.use { c ->
+                if (!c.moveToFirst() || c.getLong(2) + c.getLong(3) * 1000L < started - 5_000L) null // still the call before this one
+                else (c.getString(0) ?: "").let { num -> Triple((c.getString(1) ?: "").ifBlank { contactName(ctx, num) }, num, c.getInt(3)) }
+            }
+        } catch (_: Exception) { null }
+    }
+
+    // ------------------------------------------------------------------ clean-up after the notes
+    /** Deletes the phone's recording of a call only when its notes are really saved in the CRM. */
+    fun deleteFinished(ctx: Context) {
+        val list = Store.uploaded(ctx)
+        if (list.isEmpty() || !Store.deleteAfterNotes(ctx)) return
+        for (part in list.chunked(25)) {
+            val states = try { Cloud.jobStates(ctx, part.map { it.key }) } catch (_: Exception) { return } // offline: next time
+            for (u in part) {
+                val (status, notes) = states[u.key] ?: ("" to false)
+                when (CallMatch.afterUpload(status, notes, System.currentTimeMillis() - u.at)) {
+                    null -> {}
+                    false -> Store.setUploaded(ctx, u.key, null)
+                    true -> when {
+                        deleteFile(ctx, u.path, u.size) -> { Store.setUploaded(ctx, u.key, null); Store.log(ctx, "Notes ready, recording deleted from the phone: ${u.name}") }
+                        u.tries >= 4 -> { Store.setUploaded(ctx, u.key, null); Store.log(ctx, "Could not delete the recording, please delete it yourself: ${u.name}") }
+                        else -> Store.setUploaded(ctx, u.key, u.copy(tries = u.tries + 1))
+                    }
+                }
+            }
+        }
+    }
+
+    /** True when the file is gone. A file that changed since the upload is never deleted. */
+    private fun deleteFile(ctx: Context, path: String, size: Long): Boolean = try {
+        if (path.startsWith("content://")) {
+            val uri = Uri.parse(path)
+            val now = ctx.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.SIZE), null, null, null)?.use { c -> if (c.moveToFirst()) c.getLong(0) else -1L } ?: -1L
+            now == -1L || (now == size && ctx.contentResolver.delete(uri, null, null) > 0)
+        } else {
+            val f = File(path)
+            if (!f.exists()) true
+            else if (f.length() != size || !f.delete()) false
+            else { android.media.MediaScannerConnection.scanFile(ctx, arrayOf(path), null, null); true }
+        }
+    } catch (_: Exception) { false }
+
     // ------------------------------------------------------------------ upload queue
     private val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
     private val month = SimpleDateFormat("yyyy-MM", Locale.US)
@@ -195,6 +244,7 @@ object Recordings {
                     .put("mode", it.mode).put("name_hint", it.nameHint.take(80)).put("phone_hint", it.phoneHint.take(30)))
                 Store.remove(ctx, it.key)
                 if (it.deleteAfter) File(it.path).delete()
+                else if (Store.deleteAfterNotes(ctx)) Store.setUploaded(ctx, it.key, Store.Uploaded(it.key, it.path, it.name, it.size, System.currentTimeMillis(), 0))
                 Store.setLong(ctx, "last_upload_at", System.currentTimeMillis())
                 Store.setStr(ctx, "last_error", "")
                 Store.log(ctx, "Uploaded: ${it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } }}")

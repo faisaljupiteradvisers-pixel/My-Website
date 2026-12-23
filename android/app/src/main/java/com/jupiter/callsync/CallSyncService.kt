@@ -52,6 +52,7 @@ class CallSyncService : Service() {
         const val NOTIF_ID = 4401
         const val ACTION_SCAN = "com.jupiter.callsync.SCAN"
         const val ACTION_TOGGLE_REC = "com.jupiter.callsync.TOGGLE_REC"
+        const val ACTION_REC_RETRY = "com.jupiter.callsync.REC_RETRY"
         const val ACTION_CALL_SAVE = "com.jupiter.callsync.CALL_SAVE"
         const val ACTION_CALL_SKIP = "com.jupiter.callsync.CALL_SKIP"
         const val ACTION_FILE_SAVE = "com.jupiter.callsync.FILE_SAVE"
@@ -73,8 +74,8 @@ class CallSyncService : Service() {
             DeviceHelper.missingPermissions(ctx).isNotEmpty() -> "Setup is not complete: tap to finish" to false
             !Store.autoSync(ctx) -> "Auto upload is off: tap to turn it on" to false
             Store.queue(ctx).isNotEmpty() -> "Recorder on · ${Store.queue(ctx).size} recording(s) waiting to upload" to true
-            Store.askMode(ctx) && Store.pending(ctx).isNotEmpty() -> "${Store.pending(ctx).size} call: Save ya Personal chunein (notification)" to true
-            Store.askMode(ctx) -> "Recorder on · asks after each call: Save or Personal" to true
+            Store.askMode(ctx) && Store.pending(ctx).isNotEmpty() -> "${Store.pending(ctx).size} call(s) waiting: choose Save to CRM or Personal" to true
+            Store.askMode(ctx) -> "Recorder on · asks when a call ends: Save or Personal" to true
             else -> "Recorder on · every call goes to your CRM" to true
         }
 
@@ -99,6 +100,9 @@ class CallSyncService : Service() {
     @Volatile private var voipOn = false
     @Volatile private var voipStart = 0L
     @Volatile private var voipMic = false
+    // is the microphone really giving sound? (Android can hand a background app pure silence)
+    @Volatile private var micHeard = false
+    @Volatile private var micAsked = false
 
     override fun onCreate() {
         super.onCreate()
@@ -107,6 +111,7 @@ class CallSyncService : Service() {
         goForeground("Waiting for calls…")
         watchCalls()
         scope.launch { watchVoip() }
+        scope.launch { dropLostFiles() }
         loop = scope.launch {
             while (isActive) {
                 cycle(heartbeat = System.currentTimeMillis() - lastBeat > 15 * 60_000L)
@@ -119,6 +124,7 @@ class CallSyncService : Service() {
         when (intent?.action) {
             ACTION_SCAN -> scope.launch { cycle(heartbeat = true) }
             ACTION_TOGGLE_REC -> if (manualRecording) stopMic(manual = true) else startMic(manual = true)
+            ACTION_REC_RETRY -> retryMic()
             ACTION_CALL_SAVE, ACTION_CALL_SKIP -> answerCall(intent.getLongExtra(EXTRA_START, 0L), intent.action == ACTION_CALL_SAVE)
             ACTION_FILE_SAVE, ACTION_FILE_SKIP -> answerFile(intent.getStringExtra(EXTRA_KEY) ?: "", intent.action == ACTION_FILE_SAVE)
         }
@@ -147,11 +153,12 @@ class CallSyncService : Service() {
             if (serviceOff) { status("FollowFK is paused by the admin"); return@withLock }
             if (Store.autoSync(this)) Recordings.scan(this)
             val sent = Recordings.flush(this)
+            Recordings.deleteFinished(this)
             val left = Store.queue(this).size
             status(when {
                 left > 0 -> "$left recording(s) waiting to upload (will send when online)"
                 sent > 0 -> "$sent recording(s) uploaded"
-                Store.askMode(this) -> "Tayyar: call aate hi poochega: Save to CRM / Personal"
+                Store.askMode(this) -> "Ready for calls. When a call ends you choose: Save to CRM or Personal."
                 else -> "Ready: every call recording goes to your CRM"
             })
             if (heartbeat || sent > 0) beat()
@@ -222,22 +229,29 @@ class CallSyncService : Service() {
     private fun onCallState(state: Int) {
         if (state == TelephonyManager.CALL_STATE_OFFHOOK && lastState != TelephonyManager.CALL_STATE_OFFHOOK) {
             callStart = System.currentTimeMillis()
-            if (Store.askMode(this)) { if (!serviceOff && Store.autoSync(this)) askDuringCall(callStart) }
-            else if (Store.micFallback(this) && !serviceOff && !manualRecording) startMic(manual = false)
+            // recording starts with the call; the question comes when it ends
+            if (recordsItself() && !serviceOff && Store.autoSync(this) && !manualRecording) startMic(manual = false)
         }
         if (state == TelephonyManager.CALL_STATE_IDLE && lastState == TelephonyManager.CALL_STATE_OFFHOOK) {
             val started = callStart
-            val talked = (System.currentTimeMillis() - started) / 1000L
-            Store.endCall(this, started, System.currentTimeMillis())
-            // unanswered: the question moves to the recording itself once it is found
+            val ended = System.currentTimeMillis()
+            val on = !serviceOff && Store.autoSync(this)
             getSystemService(NotificationManager::class.java).cancel(ASK_ID)
             val own = if (!manualRecording) stopMicKeep() else null
             scope.launch {
-                delay(8_000L)
+                delay(2_000L)
+                val info = Recordings.lastCall(this@CallSyncService, started) ?: run { delay(3_000L); Recordings.lastCall(this@CallSyncService, started) }
+                val talked = info?.third ?: ((ended - started) / 1000L).toInt()
+                if (info != null && talked == 0 || talked < 5) { own?.first?.delete(); return@launch } // nobody answered
+                if (on) {
+                    Store.addCall(this@CallSyncService, started, ended)
+                    if (Store.askMode(this@CallSyncService)) askAfterCall(started, info?.first?.ifBlank { info.second } ?: "", talked)
+                }
+                delay(6_000L)
                 cycle(heartbeat = false)
-                delay(150_000L) // phone recorders sometimes save late
-                cycle(heartbeat = false)
-                afterCall(started, talked, own)
+                // phone recorders sometimes save late; a phone that never had one does not need the wait
+                if (own == null || Store.flag(this@CallSyncService, "native_seen")) { delay(150_000L); cycle(heartbeat = false) }
+                afterCall(started, talked.toLong(), own)
             }
         }
         lastState = state
@@ -246,13 +260,13 @@ class CallSyncService : Service() {
     /** Uses our own mic file only when the phone's recorder did not save this call. */
     private fun afterCall(started: Long, talked: Long, own: Pair<File, Int>?) {
         val nativeFound = Store.long(this, "last_native_at") >= started - 60_000L
+        val choice = Store.decisions(this).firstOrNull { it.start == started }
         if (own != null) {
             if (nativeFound) own.first.delete()
-            else queueOwn(own.first, own.second, started)
+            else queueOwn(own.first, own.second, started, choice = choice?.save)
             return
         }
-        val choice = Store.decisions(this).firstOrNull { it.start == started }
-        if (Store.askMode(this) && choice?.save != true) return // personal / not chosen: no warning
+        if (Store.askMode(this) && choice?.save == false) return // personal: no warning
         if (!nativeFound && talked >= 20 && Store.autoSync(this) && !serviceOff) {
             Store.setLong(this, "missed_count", Store.long(this, "missed_count") + 1)
             Store.log(this, "No recording found for a ${talked}s call")
@@ -261,13 +275,31 @@ class CallSyncService : Service() {
         }
     }
 
-    private fun queueOwn(f: File, dur: Int, started: Long, voip: Boolean = false) {
+    /** Our own recording: uploaded, thrown away, or kept in the app until the user has chosen. */
+    private fun queueOwn(f: File, dur: Int, started: Long, voip: Boolean = false, choice: Boolean? = null) {
         if (!f.exists() || f.length() < 4000L) { f.delete(); return }
+        val ended = started + dur * 1000L
         // WhatsApp calls are not in the phone's call log: the AI takes the name from the conversation
-        val (nh, ph) = if (voip) "" to "" else Recordings.whoWasIt(this, f.name, System.currentTimeMillis(), dur)
-        Store.enqueue(this, Store.Item("own_${f.name}_${f.length()}", f.absolutePath, f.name, f.length(), started + dur * 1000L,
-            dur, "mic", nh, ph, 0, 0, "", true))
+        val (nh, ph) = if (voip) "" to "" else Recordings.whoWasIt(this, f.name, ended, dur)
+        val item = Store.Item("own_${f.name}_${f.length()}", f.absolutePath, f.name, f.length(), ended, dur, "mic", nh, ph, 0, 0, "", true)
+        when {
+            !Store.askMode(this) || choice == true -> Store.enqueue(this, item)
+            choice == false -> { f.delete(); return }
+            else -> { Store.addPending(this, item); askPending() }
+        }
         scope.launch { cycle(heartbeat = false) }
+    }
+
+    /** SIM calls: FollowFK records by itself when switched on, or when this phone has no recorder of its own. */
+    private fun recordsItself() = Store.micFallback(this) ||
+        (DeviceHelper.needsPhoneRecorder() && !Store.flag(this, "native_seen") && CallAccessService.enabled(this))
+
+    /** Recordings left behind when Android stopped the app in the middle of a call. */
+    private fun dropLostFiles() {
+        val used = (Store.queue(this) + Store.pending(this)).map { it.path }.toSet()
+        File(filesDir, "own_calls").listFiles()?.forEach {
+            if (it.absolutePath !in used && it != micFile && System.currentTimeMillis() - it.lastModified() > 3 * 86_400_000L) it.delete()
+        }
     }
 
     // ------------------------------------------------------------------ ask: Save or Personal
@@ -277,54 +309,61 @@ class CallSyncService : Service() {
         return PendingIntent.getService(this, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    /** Pops up on top of the call screen: Save to CRM / Personal. */
-    private fun askDuringCall(start: Long, voip: Boolean = false) {
+    private fun callNotifId(start: Long) = 10_000 + (start / 1000L % 5_000L).toInt()
+    private fun length(sec: Int) = if (sec >= 60) "${sec / 60} min" else "$sec sec"
+
+    /** The call is over: Save to CRM or Personal? */
+    private fun askAfterCall(start: Long, who: String, sec: Int) {
         val code = (start / 1000L % 100_000L).toInt()
-        val body = if (voip) "Save: recording starts now (keep the speaker on so the client's voice is recorded too). Personal: nothing is recorded."
-                   else "Save: the recording becomes notes and a follow-up.\nPersonal: nothing is uploaded."
+        val body = "Save to CRM: notes and follow-up are made, then the recording is deleted from this phone.\nPersonal: nothing is uploaded."
         val n = NotificationCompat.Builder(this, CH_ASK)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (voip) "WhatsApp call: save to CRM?" else "Save this call to CRM?")
-            .setContentText(body)
+            .setContentTitle("Call ended: ${who.ifBlank { "Unknown number" }} (${length(sec)})")
+            .setContentText("Save to CRM or Personal?")
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setOngoing(true).setAutoCancel(false)
-            .addAction(android.R.drawable.ic_btn_speak_now, "Save to CRM", pi(ACTION_CALL_SAVE, 20_000 + code) { it.putExtra(EXTRA_START, start) })
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Personal", pi(ACTION_CALL_SKIP, 30_000 + code) { it.putExtra(EXTRA_START, start) })
+            .setAutoCancel(false)
+            .addAction(android.R.drawable.ic_btn_speak_now, "Save to CRM", pi(ACTION_CALL_SAVE, 200_000 + code) { it.putExtra(EXTRA_START, start) })
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Personal", pi(ACTION_CALL_SKIP, 300_000 + code) { it.putExtra(EXTRA_START, start) })
             .build()
-        try { getSystemService(NotificationManager::class.java).notify(ASK_ID, n); android.util.Log.i("FollowFK", "ask shown voip=$voip") }
+        try { getSystemService(NotificationManager::class.java).notify(callNotifId(start), n) }
         catch (e: Exception) { android.util.Log.w("FollowFK", "ask failed: $e") }
+    }
+
+    /** Only silence is recorded: one tap by the user lets Android open the microphone. */
+    private fun askMicStart() {
+        val n = NotificationCompat.Builder(this, CH_ASK)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("This call is not being recorded")
+            .setContentText("Tap \"Start recording\" and keep the speaker on.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH).setAutoCancel(true)
+            .addAction(android.R.drawable.ic_btn_speak_now, "Start recording", pi(ACTION_REC_RETRY, 21) {})
+            .build()
+        try { getSystemService(NotificationManager::class.java).notify(ASK_ID, n) } catch (_: Exception) {}
+    }
+
+    private fun retryMic() {
+        getSystemService(NotificationManager::class.java).cancel(ASK_ID)
+        val sim = lastState == TelephonyManager.CALL_STATE_OFFHOOK
+        if (manualRecording || (!sim && !voipOn)) return
+        stopMicKeep()?.first?.delete()
+        startMic(manual = false, voip = !sim)
+        micAsked = true // asked once per call
+        if (!sim) voipMic = micRec != null
     }
 
     private fun answerCall(start: Long, save: Boolean) {
         if (start <= 0L) return
         Store.decide(this, start, save)
         val nm = getSystemService(NotificationManager::class.java)
-        val voip = voipOn && voipStart == start
-        val live = voip || (lastState == TelephonyManager.CALL_STATE_OFFHOOK && callStart == start)
-        if (save) {
-            Store.log(this, if (voip) "WhatsApp call: Save to CRM" else "Call: Save to CRM")
-            // WhatsApp call, or no phone recorder on this phone: record with the mic from now on
-            if (voip && micRec == null && !manualRecording) { startMic(manual = false, voip = true); voipMic = micRec != null }
-            else if (live && Store.micFallback(this) && !manualRecording && micRec == null) startMic(manual = false)
-            if (voip && !CallAccessService.enabled(this)) alert("One setting needed for WhatsApp call audio", "Open FollowFK → Setup → turn on \"WhatsApp calls\". Without it, Android records silence instead of the microphone.")
-            if (live) nm.notify(ASK_ID, NotificationCompat.Builder(this, CH_ASK)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle(if (voip) "Recording in progress ✓" else "Will be saved ✓")
-                .setContentText(if (voip) "Keep the speaker on so the client's voice is recorded too." else "The recording goes to your CRM when the call ends.")
-                .setPriority(NotificationCompat.PRIORITY_LOW).setTimeoutAfter(8_000L).setAutoCancel(true).build())
-            else nm.cancel(ASK_ID)
-        } else {
-            Store.log(this, "Call: Personal (not uploaded)")
-            if (live && micRec != null && !manualRecording) { stopMic(manual = false, discard = true); voipMic = false }
-            nm.cancel(ASK_ID)
-        }
+        nm.cancel(callNotifId(start))
+        Store.log(this, if (save) "Call: Save to CRM" else "Call: Personal (not uploaded)")
         // a recording of this call may already be waiting
-        Store.pending(this).filter { Store.decisionFor(this, it.modified, it.durationSec)?.start == start }.forEach {
+        Store.pending(this).filter { Store.callOf(this, it)?.start == start }.forEach {
             Store.answerPending(this, it.key, save); nm.cancel(fileNotifId(it.key))
         }
         scope.launch { cycle(heartbeat = false) }
+        sendBroadcast(Intent(BROADCAST).setPackage(packageName))
     }
 
     private fun fileNotifId(key: String) = 6000 + Math.abs(key.hashCode() % 3000)
@@ -336,14 +375,14 @@ class CallSyncService : Service() {
         for (it in Store.pending(this)) {
             if (Store.isSeen(this, "ask:${it.key}")) continue
             Store.markSeen(this, "ask:${it.key}")
+            if (Store.callOf(this, it) != null) continue // already asked when the call ended
             val id = fileNotifId(it.key)
-            val who = listOf(it.nameHint, it.phoneHint).filter { s -> s.isNotBlank() }.joinToString(" · ").ifBlank { "Call" }
-            val mins = if (it.durationSec >= 60) "${it.durationSec / 60} min" else "${it.durationSec} sec"
+            val who = listOf(it.nameHint, it.phoneHint).filter { s -> s.isNotBlank() }.joinToString(" · ").ifBlank { if (it.name.startsWith("wa_")) "WhatsApp call" else "Call" }
             val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(it.modified))
             val n = NotificationCompat.Builder(this, CH_ASK)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("$who ($mins, $time)")
-                .setContentText("Create CRM notes for this call?")
+                .setContentTitle("$who (${length(it.durationSec)}, $time)")
+                .setContentText("Save to CRM or Personal?")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .addAction(android.R.drawable.ic_btn_speak_now, "Save to CRM", pi(ACTION_FILE_SAVE, id) { i -> i.putExtra(EXTRA_KEY, it.key) })
@@ -357,6 +396,7 @@ class CallSyncService : Service() {
         if (key.isBlank()) return
         getSystemService(NotificationManager::class.java).cancel(fileNotifId(key))
         val it = Store.answerPending(this, key, save) ?: return
+        Store.callOf(this, it)?.let { c -> Store.decide(this, c.start, save); getSystemService(NotificationManager::class.java).cancel(callNotifId(c.start)) }
         Store.log(this, (if (save) "Save to CRM: " else "Personal, not uploaded: ") + it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } })
         if (save) scope.launch { cycle(heartbeat = false) }
         sendBroadcast(Intent(BROADCAST).setPackage(packageName))
@@ -382,18 +422,30 @@ class CallSyncService : Service() {
                 val inCall = commMode && lastState == TelephonyManager.CALL_STATE_IDLE &&
                     (!CrmActivity.visible || voicePlayer) && !manualRecording   // CRM's own web recorder also uses this mode, but plays no call audio
                 if (inCall) { on++; off = 0 } else { off++; on = 0 }
+                // recording, but nothing except silence for 9 seconds: ask the user for one tap
+                micRec?.let { mr ->
+                    if (!manualRecording && !micHeard) {
+                        if ((try { mr.maxAmplitude } catch (_: Exception) { 1 }) > 0) micHeard = true
+                        else if (!micAsked && System.currentTimeMillis() - micStart > 9_000L) { micAsked = true; askMicStart() }
+                    }
+                }
                 if (!voipOn && on >= 2) {
                     voipOn = true
                     voipStart = System.currentTimeMillis() - 3000L
                     android.util.Log.i("FollowFK", "WhatsApp/internet call detected; off=$serviceOff autoSync=${Store.autoSync(this)} ask=${Store.askMode(this)}")
                     if (serviceOff || !Store.autoSync(this)) continue
-                    if (Store.askMode(this)) askDuringCall(voipStart, voip = true)
-                    else if (CallAccessService.enabled(this)) { startMic(manual = false, voip = true); voipMic = micRec != null }
+                    // recording starts with the call; the question comes when it ends
+                    if (CallAccessService.enabled(this) || Build.VERSION.SDK_INT <= 28) {
+                        startMic(manual = false, voip = true); voipMic = micRec != null
+                        if (!voipMic) { micAsked = true; askMicStart() }
+                    } else if (System.currentTimeMillis() - Store.long(this, "voip_told") > 86_400_000L) {
+                        Store.setLong(this, "voip_told", System.currentTimeMillis())
+                        alert("WhatsApp calls are not recorded yet", "One setting is needed: open FollowFK → Setup → turn on \"WhatsApp calls\".")
+                    }
                 } else if (voipOn && off >= 3) {
                     voipOn = false
                     android.util.Log.i("FollowFK", "WhatsApp/internet call ended; recorded=$voipMic")
                     val start = voipStart
-                    Store.endCall(this, start, System.currentTimeMillis())
                     getSystemService(NotificationManager::class.java).cancel(ASK_ID)
                     if (voipMic) {
                         voipMic = false
@@ -412,15 +464,16 @@ class CallSyncService : Service() {
     // ------------------------------------------------------------------ own mic recording
     private fun startMic(manual: Boolean, voip: Boolean = false) {
         if (!DeviceHelper.granted(this, Manifest.permission.RECORD_AUDIO) || micRec != null) return
+        micHeard = false; micAsked = false
         val dir = File(filesDir, "own_calls").apply { mkdirs() }
-        val f = File(dir, "${if (manual) "manual" else "call"}_${System.currentTimeMillis()}.m4a")
+        val f = File(dir, "${if (manual) "manual" else if (voip) "wa_call" else "call"}_${System.currentTimeMillis()}.m4a")
         val sources = if (manual) listOf(MediaRecorder.AudioSource.MIC)
         else if (voip) listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER)
         else if (Build.VERSION.SDK_INT <= 28) listOf(MediaRecorder.AudioSource.VOICE_CALL, MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
         else listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
         for (src in sources) {
             try {
-                goForeground(if (manual) "Recording… (tap Stop to finish)" else if (voip) "Recording WhatsApp call" else "Recording call", mic = true)
+                goForeground(if (manual) "Recording… (tap Stop to finish)" else if (voip) "Recording WhatsApp call. Keep the speaker on." else "Recording call. Keep the speaker on.", mic = true)
                 val mr = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
                 mr.setAudioSource(src)
                 mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -451,7 +504,7 @@ class CallSyncService : Service() {
         try { mr.stop() } catch (_: Exception) {}
         try { mr.release() } catch (_: Exception) {}
         micRec = null; micFile = null
-        goForeground("Tayyar")
+        goForeground("Ready for calls")
         return if (f != null) f to dur else null
     }
 

@@ -184,6 +184,16 @@ object Cloud {
         if (r.code !in 200..299) throw HttpError(r.code, "Queue failed: ${errText(r)}")
     }
 
+    /** file_key -> (status, notes exist) for uploaded recordings of this user. */
+    fun jobStates(ctx: Context, keys: List<String>): Map<String, Pair<String, Boolean>> {
+        if (keys.isEmpty()) return emptyMap()
+        val list = keys.joinToString(",") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
+        val r = authed(ctx, "GET", "/rest/v1/call_jobs?file_key=in.(${URLEncoder.encode(list, "UTF-8")})&owner_id=eq.${Store.userId(ctx)}&select=file_key,status,call_log_id")
+        if (r.code !in 200..299) throw HttpError(r.code, errText(r))
+        val a = JSONArray(r.body)
+        return (0 until a.length()).associate { i -> a.getJSONObject(i).let { it.optString("file_key") to (it.optString("status") to !it.isNull("call_log_id")) } }
+    }
+
     data class JobInfo(val name: String, val status: String, val error: String, val createdAt: String)
 
     fun recentJobs(ctx: Context, deviceId: String): List<JobInfo> {

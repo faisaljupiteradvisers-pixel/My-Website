@@ -172,12 +172,32 @@ class MainActivity : AppCompatActivity() {
         }, if (pending > 0) amber else green, 18f, bold = true))
         st.addView(text(when {
             pending > 0 -> "Complete the steps below so no call is missed."
-            else -> "After every call the recording is uploaded and AI notes appear in your CRM."
+            else -> if (Store.askMode(this)) "Calls are recorded. When a call ends, choose Save to CRM or Personal." else "After every call the recording is uploaded and AI notes appear in your CRM."
         }, muted, 14f).apply { setPadding(0, dp(4), 0, 0) })
         val missed = Store.long(this, "missed_count")
         if (missed > 0) st.addView(text("No recording found for $missed call(s). Check your phone's automatic call recording.", red, 13.5f).apply { setPadding(0, dp(6), 0, 0) })
         root.addView(st)
         root.addView(gap(14))
+
+        // calls without an answer yet (the notification was swiped away)
+        val waiting = Store.pending(this)
+        if (waiting.isNotEmpty()) {
+            root.addView(section("Save these calls?"))
+            val wc = card()
+            waiting.sortedByDescending { it.modified }.take(10).forEach { w ->
+                val time = java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.US).format(java.util.Date(w.modified))
+                wc.addView(text(w.nameHint.ifBlank { w.phoneHint.ifBlank { if (w.name.startsWith("wa_")) "WhatsApp call" else "Call" } }, ink, 14.5f, bold = true))
+                wc.addView(text("$time · ${w.durationSec / 60} min ${w.durationSec % 60} sec", muted, 13f))
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(12)) }
+                fun answer(action: String) = startService(Intent(this, CallSyncService::class.java).setAction(action).putExtra(CallSyncService.EXTRA_KEY, w.key))
+                row.addView(button("Save to CRM", primary, Color.WHITE, small = true) { answer(CallSyncService.ACTION_FILE_SAVE) })
+                row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+                row.addView(button("Personal", Color.WHITE, ink, small = true) { answer(CallSyncService.ACTION_FILE_SKIP) })
+                wc.addView(row)
+            }
+            root.addView(wc)
+            root.addView(gap(14))
+        }
 
         // checklist
         root.addView(section("Setup (${DeviceHelper.osLabel()})"))
@@ -187,7 +207,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(gap(14))
 
         // actions
-        root.addView(section("Kaam"))
+        root.addView(section("Actions"))
         val act = card()
         act.addView(button(if (CallSyncService.manualRecording) "Stop & save recording" else "Record now (speaker / voice note)", if (CallSyncService.manualRecording) red else primary, Color.WHITE) {
             CallSyncService.start(this, CallSyncService.ACTION_TOGGLE_REC)
@@ -202,7 +222,8 @@ class MainActivity : AppCompatActivity() {
         })
         act.addView(gap(10))
         act.addView(switch("Upload calls automatically", Store.autoSync(this)) { Store.setAutoSync(this, it) })
-        act.addView(switch("Ask after each call: Save to CRM or Personal (off = upload every call)", Store.askMode(this)) { Store.setAskMode(this, it) })
+        act.addView(switch("Ask when a call ends: Save to CRM or Personal (off = upload every call)", Store.askMode(this)) { Store.setAskMode(this, it) })
+        act.addView(switch("Delete a call recording from this phone when its CRM notes are ready", Store.deleteAfterNotes(this)) { Store.setDeleteAfterNotes(this, it) })
         act.addView(switch("Follow-up reminders on this phone (with WhatsApp / Call buttons)", Store.remindersOn(this)) { Store.setRemindersOn(this, it); Reminders.syncAsync(this) })
         act.addView(button("Test reminder (in 1 minute)", Color.WHITE, ink) { Reminders.test(this); toast("Lock the phone now: a test reminder comes in 1 minute.") })
         act.addView(gap(8))
@@ -217,9 +238,9 @@ class MainActivity : AppCompatActivity() {
         Store.queue(this).take(5).forEach { rc.addView(jobRow(it.nameHint.ifBlank { it.phoneHint.ifBlank { it.name } }, "Waiting to upload" + if (it.error.isNotBlank()) " · ${it.error.take(60)}" else "", amber)) }
         jobs.forEach { j ->
             val (label, color) = when (j.status) {
-                "done" -> "Notes ban gaye" to green
+                "done" -> "Notes ready" to green
                 "queued", "processing" -> "Creating AI notes" to primary
-                "skipped" -> "Khaali call (skip)" to muted
+                "skipped" -> "Empty call, skipped" to muted
                 else -> (if (j.error.startsWith("nokey")) "Gemini key needed (website → Settings)" else "Problem: ${j.error.substringAfter(": ").take(70)}") to red
             }
             rc.addView(jobRow(j.name, label, color))
@@ -274,7 +295,7 @@ class MainActivity : AppCompatActivity() {
             Store.flag(this, "autostart_opened"), "Open") { DeviceHelper.openAutostart(this) })
         val acc = account
         out.add(Step("AI notes (Gemini key)", "Save your free Gemini key on the website → Settings. Without it no notes are created (recordings are still kept safely).",
-            acc?.hasKey == true, "Kholen") { openCrm(Cloud.WEB_APP + "/#/settings") })
+            acc?.hasKey == true, "Open") { openCrm(Cloud.WEB_APP + "/#/settings") })
         return out
     }
 

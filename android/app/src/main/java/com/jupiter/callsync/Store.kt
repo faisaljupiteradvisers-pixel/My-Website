@@ -138,17 +138,38 @@ object Store {
         val old = decisions(ctx).firstOrNull { it.start == start }
         l.add(Decision(start, old?.end ?: 0L, save)); saveDecisions(ctx, l)
     }
-    @Synchronized fun endCall(ctx: Context, start: Long, end: Long) {
-        saveDecisions(ctx, decisions(ctx).map { if (it.start == start) it.copy(end = end) else it })
+    /** Finished phone calls (3 days), so a recording found later gets the answer given for its own call. */
+    @Synchronized fun calls(ctx: Context): List<CallMatch.Call> {
+        val a = try { JSONArray(sp(ctx).getString("calls", "[]")) } catch (_: Exception) { JSONArray() }
+        return (0 until a.length()).map { a.getJSONObject(it).let { o -> CallMatch.Call(o.optLong("s"), o.optLong("e")) } }
     }
+    @Synchronized fun addCall(ctx: Context, start: Long, end: Long) {
+        val a = JSONArray()
+        (calls(ctx).filter { it.start != start && System.currentTimeMillis() - it.start < 3 * 86_400_000L }.takeLast(80) + CallMatch.Call(start, end))
+            .forEach { a.put(JSONObject().put("s", it.start).put("e", it.end)) }
+        sp(ctx).edit().putString("calls", a.toString()).apply()
+    }
+    /** The phone call a recording belongs to (never for WhatsApp recordings: those are asked for by themselves). */
+    fun callOf(ctx: Context, it: Item): CallMatch.Call? = if (it.name.startsWith("wa_")) null else CallMatch.best(calls(ctx), it.modified, it.durationSec)
     /** The decision for a recording file that was finished at [modified] (null = not asked / no answer). */
     fun decisionFor(ctx: Context, modified: Long, durSec: Int): Decision? {
-        val begin = modified - durSec * 1000L
-        return decisions(ctx).lastOrNull { d ->
-            val end = if (d.end == 0L) System.currentTimeMillis() else d.end
-            // the file overlaps the call (recorders save at the start or at the end of the call)
-            modified >= d.start - 60_000L && begin <= end + 120_000L && modified <= end + 15 * 60_000L
-        }
+        val c = CallMatch.best(calls(ctx), modified, durSec) ?: return null
+        return decisions(ctx).firstOrNull { it.start == c.start }
+    }
+
+    // ---------- the phone's own recordings: deleted from the phone once their CRM notes are ready ----------
+    data class Uploaded(val key: String, val path: String, val name: String, val size: Long, val at: Long, val tries: Int)
+    fun deleteAfterNotes(ctx: Context) = sp(ctx).getBoolean("delete_after_notes", true)
+    fun setDeleteAfterNotes(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("delete_after_notes", on).apply()
+    @Synchronized fun uploaded(ctx: Context): List<Uploaded> {
+        val a = try { JSONArray(sp(ctx).getString("uploaded", "[]")) } catch (_: Exception) { JSONArray() }
+        return (0 until a.length()).map { a.getJSONObject(it).let { o -> Uploaded(o.optString("k"), o.optString("p"), o.optString("n"), o.optLong("z"), o.optLong("t"), o.optInt("r")) } }
+    }
+    @Synchronized fun setUploaded(ctx: Context, key: String, u: Uploaded?) {
+        val a = JSONArray()
+        (uploaded(ctx).filter { it.key != key } + listOfNotNull(u)).takeLast(400)
+            .forEach { a.put(JSONObject().put("k", it.key).put("p", it.path).put("n", it.name).put("z", it.size).put("t", it.at).put("r", it.tries)) }
+        sp(ctx).edit().putString("uploaded", a.toString()).apply()
     }
 
     // recordings waiting for the user's answer
