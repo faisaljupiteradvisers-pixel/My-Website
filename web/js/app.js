@@ -715,6 +715,7 @@ function deviceSetupList(d) {
     ["Call recordings folder", s.all_files],
     ...(s.phone_recorder_needed ? [["Phone auto call recording", s.phone_recorder_seen]] : []),
     ["Battery unrestricted", s.battery],
+    ...(s.reminders ? [["Reminders on time", s.reminders.on && s.reminders.notifications && s.reminders.exact]] : []),
   ] : [
     ["Microphone", s.mic],
     ["Computer sound", s.loopback],

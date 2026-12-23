@@ -142,6 +142,7 @@ class CallSyncService : Service() {
         val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FollowFK::Sync")
         try {
             wl.acquire(10 * 60_000L)
+            Reminders.sync(this) // first: a slow upload must never delay a reminder
             if (heartbeat) checkConfig()
             if (serviceOff) { status("FollowFK is paused by the admin"); return@withLock }
             if (Store.autoSync(this)) Recordings.scan(this)
@@ -154,7 +155,6 @@ class CallSyncService : Service() {
                 else -> "Ready: every call recording goes to your CRM"
             })
             if (heartbeat || sent > 0) beat()
-            remindDue()
             askPending()
         } catch (_: Exception) {
         } finally {
@@ -166,6 +166,7 @@ class CallSyncService : Service() {
     private fun checkConfig() {
         val cfg = Cloud.appConfig() ?: return
         serviceOff = !cfg.serviceEnabled
+        Store.setFlag(this, "service_off", serviceOff)
         Store.setStr(this, "notice", cfg.notice)
         Store.setLong(this, "latest_code", cfg.latestCode.toLong())
         Store.setLong(this, "min_code", cfg.minCode.toLong())
@@ -193,6 +194,7 @@ class CallSyncService : Service() {
             .put("missed_calls", Store.long(this, "missed_count"))
             .put("queue", Store.queue(this).size)
             .put("folders", DeviceHelper.recordingFolders().size)
+            .put("reminders", Reminders.report(this))
         try {
             Cloud.heartbeat(this, JSONObject()
                 .put("device_id", Store.deviceId(this)).put("platform", "android")
@@ -505,40 +507,6 @@ class CallSyncService : Service() {
             .setContentIntent(open)
             .addAction(android.R.drawable.ic_btn_speak_now, if (manualRecording) "Stop & save" else "Record now", toggle)
             .build()
-    }
-
-    /** Follow-up reminders on the phone (the CRM screen inside the app cannot show web notifications). */
-    private fun remindDue() {
-        if (!Store.remindersOn(this)) return
-        val due = try { Cloud.dueFollowUps(this) } catch (_: Exception) { return }
-        for (c in due) {
-            val key = "${c.id}@${c.at}"
-            if (Store.isSeen(this, "rem:$key")) continue
-            Store.markSeen(this, "rem:$key")
-            val name = c.name.ifBlank { c.phone }
-            val title = if (c.office) "Office visit: $name" else "Follow-up: $name"
-            val text = listOf(c.phone, c.notes.take(160)).filter { it.isNotBlank() }.joinToString("\n")
-            val nid = 5000 + (c.id % 4000).toInt()
-            val open = PendingIntent.getActivity(this, nid, Intent(this, CrmActivity::class.java)
-                .putExtra(CrmActivity.EXTRA_URL, Cloud.WEB_APP + "/#/client/${c.id}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val b = NotificationCompat.Builder(this, CH_REMIND)
-                .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                .setContentTitle(title).setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                .setAutoCancel(true).setContentIntent(open)
-            val digits = c.phone.filter { it.isDigit() }
-            if (digits.length >= 10) {
-                val wa = android.net.Uri.parse("https://wa.me/$digits" + if (c.message.isNotBlank()) "?text=" + android.net.Uri.encode(c.message) else "")
-                b.addAction(android.R.drawable.ic_menu_send, "WhatsApp", PendingIntent.getActivity(this, nid + 1,
-                    Intent(Intent.ACTION_VIEW, wa).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                b.addAction(android.R.drawable.ic_menu_call, "Call", PendingIntent.getActivity(this, nid + 2,
-                    Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:${c.phone}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            }
-            try { getSystemService(NotificationManager::class.java).notify(nid, b.build()) } catch (_: Exception) {}
-        }
     }
 
     private fun alert(title: String, text: String) {

@@ -203,7 +203,9 @@ class MainActivity : AppCompatActivity() {
         act.addView(gap(10))
         act.addView(switch("Upload calls automatically", Store.autoSync(this)) { Store.setAutoSync(this, it) })
         act.addView(switch("Ask after each call: Save to CRM or Personal (off = upload every call)", Store.askMode(this)) { Store.setAskMode(this, it) })
-        act.addView(switch("Follow-up reminders on this phone (with WhatsApp / Call buttons)", Store.remindersOn(this)) { Store.setRemindersOn(this, it) })
+        act.addView(switch("Follow-up reminders on this phone (with WhatsApp / Call buttons)", Store.remindersOn(this)) { Store.setRemindersOn(this, it); Reminders.syncAsync(this) })
+        act.addView(button("Test reminder (in 1 minute)", Color.WHITE, ink) { Reminders.test(this); toast("Lock the phone now: a test reminder comes in 1 minute.") })
+        act.addView(gap(8))
         act.addView(switch(if (Build.VERSION.SDK_INT <= 28) "Record calls with the microphone" else "If the phone has no call recorder, record with the microphone (your voice / speaker only)", Store.micFallback(this)) { Store.setMicFallback(this, it) })
         root.addView(act)
         root.addView(gap(14))
@@ -231,7 +233,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(gap(16))
         root.addView(link("Logout") {
             ui.launch {
-                withContext(Dispatchers.IO) { Cloud.signOut(this@MainActivity) }
+                withContext(Dispatchers.IO) { Cloud.signOut(this@MainActivity); Reminders.clear(this@MainActivity) }
                 CrmActivity.clearWebLogin()
                 stopService(Intent(this@MainActivity, CallSyncService::class.java))
                 render()
@@ -261,6 +263,10 @@ class MainActivity : AppCompatActivity() {
             CallAccessService.enabled(this), "Open") {
             try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) { DeviceHelper.openAppDetails(this) }
             toast("Installed apps → FollowFK call recording → ON")
+        })
+        out.add(Step("Reminder notifications", "Follow-up reminders need notifications to be on for FollowFK.",
+            Reminders.notificationsOn(this), "Open") {
+            startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
         })
         out.add(Step("Battery: Unrestricted", "So the phone does not stop FollowFK in the background.",
             DeviceHelper.batteryUnrestricted(this), "Allow") { DeviceHelper.requestBattery(this) })

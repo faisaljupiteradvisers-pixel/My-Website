@@ -101,8 +101,9 @@ object Cloud {
         if (System.currentTimeMillis() < s.expiresAt - 120_000L) return s.access
         val body = JSONObject().put("refresh_token", s.refresh).toString().toByteArray()
         val r = call("POST", "/auth/v1/token?grant_type=refresh_token", body)
-        if (r.code in 400..499) {
+        if (r.code == 400 || r.code == 401 || r.code == 403) { // not 408 / 429: those are only "try again later"
             Store.clearSession(ctx)
+            Reminders.loginLost(ctx)
             throw HttpError(401, "Session expired: please log in again.")
         }
         if (r.code !in 200..299) throw HttpError(r.code, errText(r))
@@ -198,21 +199,21 @@ object Cloud {
 
     data class DueFollowUp(val id: Long, val name: String, val phone: String, val at: String, val message: String, val notes: String, val office: Boolean)
 
-    /** Follow-ups due now (1 min early … 15 min late), same window as the cloud push reminders. */
-    fun dueFollowUps(ctx: Context): List<DueFollowUp> {
+    fun followUp(o: JSONObject) = DueFollowUp(o.optLong("id"), text(o, "client_name"), text(o, "phone"), text(o, "followup_at"),
+        text(o, "whatsapp_msg"), text(o, "discussion_notes"), o.optBoolean("is_office_visit"))
+    private fun text(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
+
+    /** All open follow-ups between two moments; throws when the CRM cannot be reached (then the phone's own list stays). */
+    fun followUpsJson(ctx: Context, fromMs: Long, toMs: Long): JSONArray {
         val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
-        val now = System.currentTimeMillis()
-        val from = URLEncoder.encode(iso.format(java.util.Date(now - 15 * 60_000L)), "UTF-8")
-        val to = URLEncoder.encode(iso.format(java.util.Date(now + 60_000L)), "UTF-8")
+        val from = URLEncoder.encode(iso.format(java.util.Date(fromMs)), "UTF-8")
+        val to = URLEncoder.encode(iso.format(java.util.Date(toMs)), "UTF-8")
         val r = authed(ctx, "GET", "/rest/v1/clients?select=id,client_name,phone,followup_at,whatsapp_msg,discussion_notes,is_office_visit" +
-            "&status=eq.Pending&followup_at=gte.$from&followup_at=lte.$to&order=followup_at.asc&limit=20")
-        if (r.code !in 200..299) return emptyList()
+            "&status=eq.Pending&followup_at=gte.$from&followup_at=lte.$to&order=followup_at.asc&limit=300")
+        if (r.code !in 200..299) throw HttpError(r.code, errText(r))
         val a = JSONArray(r.body)
-        return (0 until a.length()).map {
-            val o = a.getJSONObject(it)
-            DueFollowUp(o.optLong("id"), o.optString("client_name"), o.optString("phone"), o.optString("followup_at"),
-                o.optString("whatsapp_msg"), o.optString("discussion_notes"), o.optBoolean("is_office_visit"))
-        }
+        for (i in 0 until a.length()) a.getJSONObject(i).let { it.put("discussion_notes", text(it, "discussion_notes").take(200)) }
+        return a
     }
 
     fun heartbeat(ctx: Context, device: JSONObject) {

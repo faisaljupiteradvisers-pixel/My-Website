@@ -164,7 +164,7 @@ class CrmActivity : AppCompatActivity() {
         web.onResume()
     }
 
-    override fun onPause() { super.onPause(); visible = false; try { unregisterReceiver(statusReceiver) } catch (_: Exception) {}; if (::web.isInitialized) web.onPause() }
+    override fun onPause() { super.onPause(); visible = false; Reminders.syncAsync(this) /* a follow-up may just have been set */; try { unregisterReceiver(statusReceiver) } catch (_: Exception) {}; if (::web.isInitialized) web.onPause() }
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if (::web.isInitialized) web.saveState(out) }
     override fun onDestroy() { if (::web.isInitialized) web.destroy(); super.onDestroy() }
 
