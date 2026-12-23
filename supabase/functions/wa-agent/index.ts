@@ -527,6 +527,10 @@ async function cycle(s: S, deadline: number) {
   const ai = await settingsFor(s.user_id);
   if (!ai.admin) return { skipped: "not admin" };
   s.rules = await messageRules(s.user_id);
+  if (s.conn_state !== "open" && s.evo_url) { // a missed "open" event must not leave the old state on the page
+    const st = await evoState(s).catch(() => "");
+    if (st && st !== s.conn_state) { await db.from("wa_settings").update({ conn_state: st.slice(0, 60) }).eq("user_id", s.user_id); s.conn_state = st; }
+  }
   if (s.last_error) await setErr(s.user_id, ""); // an old problem must not stay on the page: it is written again if it is still there
   const r: Record<string, unknown> = {};
   await analyzeReplies(s, ai, deadline);
