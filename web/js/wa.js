@@ -83,7 +83,7 @@ function connBadge() {
 
 function html() {
   const s = W.s;
-  const by = (st) => W.msgs.filter((m) => m.direction === "out" && m.kind === "followup" && st.includes(m.status));
+  const by = (st) => W.msgs.filter((m) => m.direction === "out" && (m.kind === "followup" || (m.kind === "chat" && ["scheduled", "sending"].includes(m.status))) && st.includes(m.status));
   const drafts = by(["draft"]);
   const sched = by(["scheduled", "sending"]).sort((a, b) => String(a.send_at || "9").localeCompare(String(b.send_at || "9")));
   const hist = W.msgs.filter((m) => m.direction === "out" && ["sent", "failed", "skipped", "cancelled"].includes(m.status) && m.kind !== "chat");

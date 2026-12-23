@@ -269,9 +269,64 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts, temperatur
   throw lastErr;
 }
 
+/**
+ * For a person who waits for the answer (WhatsApp agent): the chosen model starts; if it fails or has not answered
+ * after 10 seconds, the light model works on it too and the first good answer wins. Repeated until the deadline.
+ */
+async function runGeminiFast({ key, model, temperature, deadline, parts }) {
+  const main = model || DEFAULT_MODEL;
+  const dead = new Set(); // models this key cannot use now (unknown model, limit used up)
+  let lastErr = aiError("net", "Gemini took too long to answer.");
+  const ask = async (m) => {
+    const generationConfig = { responseMimeType: "application/json", temperature, maxOutputTokens: 32768 };
+    if (/^gemini-3/.test(m)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({ contents: [{ parts }], generationConfig }),
+        signal: AbortSignal.timeout(Math.max(1000, Math.min(35000, deadline - Date.now()))),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
+        if ([400, 401, 403, 404, 429].includes(r.status)) dead.add(m);
+        throw r.status === 429 ? aiError("quota", "Your Gemini key's limit is used up for now.")
+          : r.status < 500 ? aiError("key", "Gemini did not accept the request: " + msg)
+          : aiError("net", r.status === 503 ? "Gemini is busy right now (high demand)." : "Gemini error: " + msg);
+      }
+      const text = (((j.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || "").join("") || "";
+      let out = null;
+      try { out = JSON.parse(text.replace(/^```json\s*|\s*```$/g, "")); } catch (_) { /* below */ }
+      if (Array.isArray(out)) out = out[0]; // the light model sometimes wraps its answer in a list
+      if (!out || typeof out !== "object") throw aiError("net", "The AI reply could not be read.");
+      return out;
+    } catch (e) {
+      lastErr = e && e.code && typeof e.code === "string" ? e : aiError("net", /timeout|abort/i.test(String(e && (e.name || e.message))) ? "Gemini took too long to answer." : "Could not reach Gemini: " + (e && e.message));
+      throw lastErr;
+    }
+  };
+  for (let round = 0; round < 5 && deadline - Date.now() > 4000; round++) {
+    const models = [...new Set([main, FALLBACK_MODEL])].filter((m) => !dead.has(m));
+    if (!models.length) break;
+    const first = ask(models[0]);
+    const tries = [first];
+    if (models[1]) {
+      let timer;
+      const quick = await Promise.race([first.catch(() => null), new Promise((res) => { timer = setTimeout(() => res(null), 10000); })]);
+      clearTimeout(timer);
+      if (quick) return quick;
+      tries.push(ask(models[1]));
+    }
+    try { return await Promise.any(tries); } catch (_) { /* all failed */ }
+    await new Promise((res) => setTimeout(res, 1500 * (round + 1)));
+  }
+  throw lastErr;
+}
+
 /** A plain text prompt that must answer with JSON (used by the WhatsApp agent). Same model fallback / errors as calls. */
-export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, temperature = 0.7, audio = null } = {}) {
+export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, temperature = 0.7, audio = null, deadline = 0 } = {}) {
   if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
+  if (deadline) return runGeminiFast({ key, model, temperature, deadline, parts: audio ? [{ text: prompt }, { inline_data: { mime_type: audio.mime, data: audio.base64 } }] : [{ text: prompt }] });
   return runGemini({ key, model, timeoutMs, compact: false, temperature, makeParts: () => (audio ? [{ text: prompt }, { inline_data: { mime_type: audio.mime, data: audio.base64 } }] : [{ text: prompt }]) });
 }
 
