@@ -107,10 +107,11 @@ function html() {
           <button class="btn ${s.enabled ? "danger" : "primary"}" data-wa="toggle">${s.enabled ? "Turn off" : "Turn on"}</button>
         </div>
         <div class="switch-row">
-          <span class="grow"><strong>Mode: ${s.mode === "auto" ? "Automatic" : "Draft (you approve)"}</strong>
-            <span class="tiny muted">${s.mode === "auto" ? "Messages are written and sent at random times without asking." : "Messages are written for you; nothing is sent until you press Approve."}</span></span>
-          <div class="seg" style="width:220px">
-            <button type="button" class="seg-btn ${s.mode !== "auto" ? "active" : ""}" data-wa="mode" data-mode="draft">Draft</button>
+          <span class="grow"><strong>Mode: ${s.mode === "auto" ? "Automatic" : s.mode === "draft" ? "Draft (you approve)" : "Only when I ask"}</strong>
+            <span class="tiny muted">${s.mode === "auto" ? "Messages are written and sent at random times without asking." : s.mode === "draft" ? "Messages are written for you; nothing is sent until you press Approve." : "The agent writes nothing by itself. Tell it in WhatsApp what to send and when; it shows you the message and waits for your haan."}</span></span>
+          <div class="seg" style="width:320px;max-width:100%">
+            <button type="button" class="seg-btn ${s.mode === "manual" ? "active" : ""}" data-wa="mode" data-mode="manual">When I ask</button>
+            <button type="button" class="seg-btn ${s.mode === "draft" ? "active" : ""}" data-wa="mode" data-mode="draft">Draft</button>
             <button type="button" class="seg-btn ${s.mode === "auto" ? "active" : ""}" data-wa="mode" data-mode="auto">Automatic</button>
           </div>
         </div>
@@ -127,12 +128,12 @@ function html() {
 
     <div class="seg fu-tabs">${Object.entries(tabs).map(([k, [label, l]]) => `<button type="button" class="seg-btn ${W.tab === k ? "active" : ""} ${k === "drafts" && l.length ? "alert" : ""}" data-wa="tab" data-tab="${k}">${label}<span class="n">${l.length}</span></button>`).join("")}</div>
     <div class="card">${list.length ? list.slice(0, 120).map((m) => rowHtml(m)).join("") : `<div class="empty">${{
-      drafts: s.mode === "auto" ? "Automatic mode: nothing waits for approval." : "No messages waiting. New ones appear when a follow-up becomes due.",
+      drafts: s.mode === "auto" ? "Automatic mode: nothing waits for approval." : s.mode === "manual" ? "Nothing waits. Messages you order in WhatsApp are under Scheduled." : "No messages waiting. New ones appear when a follow-up becomes due.",
       scheduled: "Nothing queued.", history: "Nothing sent yet.", replies: "No client replies yet.",
     }[W.tab]}</div>`}</div>
     ${mineHtml()}
     <div class="card"><div class="card-h"><h3>WhatsApp assistant</h3></div><div class="card-b">
-      <p class="tiny muted">On the linked number open WhatsApp and the chat <b>Message yourself</b>. Send a voice note or text there, for example “Usama ka follow-up Friday 3 baje rakh do, us ne kaha documents ready hain”. It can add, change or delete clients, move follow-ups and webinars, write and approve messages, change the agent settings and answer questions. Sending to a client right now, deleting, or changing many clients at once needs your <b>haan</b> first. Write <b>undo</b> to take the last change back.</p></div></div>`;
+      <p class="tiny muted">On the linked number open WhatsApp and the chat <b>Message yourself</b>. Send a voice note or text there, for example “Usama ka follow-up Friday 3 baje rakh do, us ne kaha documents ready hain”. It can add, change or delete clients, move follow-ups and webinars, write and approve messages, change the agent settings and answer questions. A message to a client is always shown to you first, with its time; it is sent or scheduled only after your <b>haan</b>. Deleting, or changing many clients at once needs it too. Write <b>undo</b> to take the last change back.</p></div></div>`;
 }
 
 const tplList = () => { if (!W.tpl) W.tpl = [...(W.s.templates || [])]; while (W.tpl.length < 4) W.tpl.push(""); return W.tpl; };

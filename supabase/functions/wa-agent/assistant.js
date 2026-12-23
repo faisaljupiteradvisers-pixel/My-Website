@@ -32,8 +32,8 @@ ${calls.map((c) => `${c.when} | client id ${c.client_id ?? "?"} | ${c.name}`).jo
 LATEST WHATSAPP CHATS WITH CLIENTS (newest first):
 ${chats.map((c) => `${c.when} | client id ${c.client_id} | ${c.name}`).join("\n") || "(none)"}
 
-WHATSAPP MESSAGES WAITING (client id | state | text):
-${drafts.map((m) => `${m.client_id} | ${m.status === "draft" ? "draft, not approved" : "approved, will be sent"} | ${String(m.body).replace(/\s+/g, " ").slice(0, 160)}`).join("\n") || "(none)"}
+WHATSAPP MESSAGES WAITING (message id | client id | state | text):
+${drafts.map((m) => `${m.id} | ${m.client_id} | ${m.status === "draft" ? "draft, not approved" : `will be sent ${m.when || ""}`} | ${String(m.body).replace(/\s+/g, " ").slice(0, 160)}`).join("\n") || "(none)"}
 ${settings ? `\nFOLLOW-UP AGENT SETTINGS: ${settings}\n` : ""}${details ? `\nDETAILS YOU ASKED FOR:\n${details}\n` : ""}
 FOLLOW-UPS BY DAY (counted by the system, exact: use these numbers and names, never count the CLIENTS list yourself):
 ${followups || "(none)"}
@@ -71,8 +71,8 @@ Answer JSON only:
    "name": "", "phone": "", "country": "",
    "clear_webinar": false,
    "followup_done": false,
-   "message": {"text": "...", "send": "keep | approve | now"},
-   "waiting_message": "",
+   "message": {"text": "...", "send": "now | at | followup | ask", "at": {"date": "YYYY-MM-DD", "time": "h:mm AM/PM"}, "replace": null},
+   "waiting_message": "", "waiting_id": null,
    "delete": false
  }],
  "settings": null,
@@ -99,11 +99,12 @@ RULES
 - status "Done" only if he says the case is finished / the client is not interested / stop following up.
 - name / phone / country: only when he wants that saved value changed.
 - followup_done: true when he says a follow-up is finished but the case goes on (the CRM then moves to its next planned step).
-- message: a WhatsApp message to that client. If he dictates the wording, keep his wording and language and fix only spelling; if he only says what it should be about, write 2-4 short, warm, professional English sentences from the facts you have. Never invent facts. send = "keep" (default: stored for the client's follow-up), "approve" only if he says it may go out at the follow-up time without checking, "now" only if he says to send it right now.
-- waiting_message: "approve" or "skip" for a message in WHATSAPP MESSAGES WAITING. To change its text use "message".
+- message: a WhatsApp message to that client, ONLY when he orders one; never add a message he did not ask for. If he dictates the wording, keep his wording and language and fix only spelling; if he only says what it should be about, write 2-4 short, warm, professional English sentences from the facts you have. Never invent facts. The system shows him the text and the time and waits for his "haan", so never ask for that yourself.
+- message.send: "now" = he wants it out right away (abhi, foran, bhej do, send). "at" = he names a day or time for the message; put it in "at" ("aadhe ghante baad" = NOW plus 30 minutes). "followup" = he says it should go at the follow-up time. "ask" = he gave no hint when. A time for the MESSAGE is not a follow-up: fill "followup" only if he also wants the follow-up set or moved. "replace": the message id from WHATSAPP MESSAGES WAITING when he changes the text or time of that waiting message; then send the full message again. A second, different message for the same client is not a replacement: null.
+- waiting_message: "approve" or "skip" (rok do, cancel) for a message in WHATSAPP MESSAGES WAITING, with its message id in "waiting_id". To change its text use "message".
 - delete: true only if he clearly says to delete the client from the CRM.
 - Bulk orders ("kal ke saare follow-ups parson kar do"): one update per matching client, at most 40.
-- settings: null, or only the values he wants changed: {"enabled": true/false, "mode": "draft|auto", "daily_cap": 8, "start_hour": 10, "end_hour": 19, "min_gap_min": 8, "max_gap_min": 35, "work_days": "1,2,3,4,5,6" (0 = Sunday), "agent_enabled": true/false (reading client replies), "style_notes": "tone / samples for AI-written messages", "signoff": "", "remove_message": number of a standard message, "add_message": "a new text for his own standard follow-up messages; {name} and {country} are placeholders"}. With settings only, intent is "update" and updates is [].
+- settings: null, or only the values he wants changed: {"enabled": true/false, "mode": "manual|draft|auto" (manual = no message unless he orders it, draft = messages for due follow-ups are written for his approval, auto = sent without asking), "daily_cap": 8, "start_hour": 10, "end_hour": 19, "min_gap_min": 8, "max_gap_min": 35, "work_days": "1,2,3,4,5,6" (0 = Sunday), "agent_enabled": true/false (reading client replies), "style_notes": "tone / samples for AI-written messages", "signoff": "", "remove_message": number of a standard message, "add_message": "a new text for his own standard follow-up messages; {name} and {country} are placeholders"}. With settings only, intent is "update" and updates is [].
 - confirm / cancel: only as his answer to YOU JUST ASKED HIM TO CONFIRM THIS. If he changes something instead, send the full corrected updates with intent "update".
 - lookup: ${canLook ? `whenever the lists above are not enough, use intent "lookup" with 1-5 of these; you then get the results and are asked again (several rounds are possible). Prefer looking up over saying you do not know:
   {"tool": "client", "ids": [1, 2]} full CRM notes, last call notes and latest WhatsApp messages (at most 5 clients)
@@ -207,17 +208,18 @@ export function canUndo(change, current) {
 }
 
 /** What must be confirmed first ("" = nothing): sending right now, deleting, many clients at once, automatic mode. */
-export function confirmText(updates, settings, byId) {
-  const who = (u) => { const c = byId.get(Number(u.client_id)); return c ? `${c.client_name}${/^\d/.test(c.phone || "") ? ` (…${c.phone.slice(-4)})` : ""}` : "?"; };
+export function confirmText(updates, settings, byId, tz = "Asia/Karachi") {
+  const who = (u) => { const c = byId.get(Number(u.client_id)); if (!c && u.create) return String(u.create.name || "?"); return c ? `${c.client_name}${/^\d/.test(c.phone || "") ? ` (…${c.phone.slice(-4)})` : ""}` : "?"; };
   const out = [];
-  const now = updates.filter((u) => u.delete !== true && u.message && u.message.send === "now" && u.message.text);
+  const now = updates.filter((u) => u.delete !== true && u.message && u.message.send === "now" && String(u.message.text || "").trim());
   if (now.length > MAX_NOW) out.push(`${now.length} clients ko message, ek ek kar ke waqfe se (aap ke working hours aur rozana limit ke andar):`);
   for (const u of updates) {
     if (u.delete === true) out.push(`🗑 ${who(u)} ko CRM se delete karna`);
     else if (now.length > MAX_NOW && now.includes(u)) out.push(`📤 ${who(u)}:\n"${String(u.message.text).trim()}"`);
     else if (now.includes(u)) out.push(`📤 ${who(u)} ko abhi bhejna:\n"${String(u.message.text).trim()}"`);
+    else if (u.message && String(u.message.text || "").trim()) out.push(`🕒 ${who(u)} ko ${messageTime(u, byId.get(Number(u.client_id)), { tz }).label}:\n"${String(u.message.text).trim()}"`);
   }
-  const ok = updates.filter((u) => u.waiting_message === "approve" || (u.message && u.message.send === "approve"));
+  const ok = updates.filter((u) => u.waiting_message === "approve");
   if (ok.length > 1) out.push(`${ok.length} messages approve karna: ${ok.map(who).join(", ")}`);
   if (!out.length && updates.length > 5) out.push(`${updates.length} clients badalna: ${updates.map(who).join(", ")}`);
   if (settings && settings.mode === "auto") out.push("Automatic mode: messages aap se pooche baghair jayenge");
@@ -229,7 +231,7 @@ export function cleanSettings(x) {
   if (!x || typeof x !== "object") return out;
   const n = (v, a, b) => typeof v === "number" && Number.isInteger(v) && v >= a && v <= b;
   if (typeof x.enabled === "boolean") out.enabled = x.enabled;
-  if (x.mode === "draft" || x.mode === "auto") out.mode = x.mode;
+  if (["manual", "draft", "auto"].includes(x.mode)) out.mode = x.mode;
   if (n(x.daily_cap, 1, 60)) out.daily_cap = x.daily_cap;
   if (n(x.start_hour, 0, 23)) out.start_hour = x.start_hour;
   if (n(x.end_hour, 1, 24)) out.end_hour = x.end_hour;
@@ -316,8 +318,8 @@ const sound = (w) => {
   const t = w.toLowerCase().replace(/ph/g, "f").replace(/[qc]/g, "k").replace(/w/g, "v").replace(/z/g, "s").replace(/[ou]/g, "u").replace(/[eiy]/g, "i").replace(/(.)\1+/g, "$1");
   return t[0] + t.slice(1).replace(/[aiu]/g, "").replace(/(.)\1+/g, "$1");
 };
-const NOT_A_NAME = new Set("jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december client clients follow followup message msg call note".split(" "));
-const nameWords = (t) => (String(t || "").match(/[a-z]{3,}/gi) || []).map((w) => w.toLowerCase()).filter((w) => !NOT_A_NAME.has(w));
+export const NOT_A_NAME = new Set("jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august september october november december client clients follow followup message msg call note".split(" "));
+export const nameWords = (t) => (String(t || "").match(/[a-z]{3,}/gi) || []).map((w) => w.toLowerCase()).filter((w) => !NOT_A_NAME.has(w));
 const alike = (a, b) => a === b || (sound(a) === sound(b) && sound(a).length > 1);
 // he points at somebody without a name, or at many
 const POINTS = /\b(us|usko|uska|uski|uske|usey|usay|use|un|unko|unka|unki|unhe|unhein|is|isko|iska|iski|iske|isse|ye|yeh|yehi|wo|woh|wohi|jis|jin|jo|abhi|wala|wale|wali|sab|sabko|saare|sare|tamam|dono|donon|teeno|this|that|him|her|them|all|both|last|latest)\b/i;
@@ -369,4 +371,40 @@ export function followupDays(clients, today) {
     out.push(`${d}${i === 0 ? " (today)" : i === 1 ? " (tomorrow)" : ""}: ${l.length} open${done ? `, ${done} done` : ""}${l.length ? ` = ${names(l)}` : ""}`);
   }
   return out.join("\n");
+}
+
+/** When an ordered message goes out: {how: now | at | followup, at, label} or {problem} when the time is missing or past. */
+export function messageTime(u, c, { tz, now = Date.now() }) {
+  const m = u.message || {};
+  if (m.send === "now") return { how: "now", at: null, label: "abhi" };
+  if (m.send === "at") {
+    const w = when(m.at, tz);
+    if (!w) return { problem: "kis din aur kis waqt bhejna hai?" };
+    if (w.at.getTime() <= now) return { problem: `${pretty(w, tz)} guzar chuka hai. Kis waqt bhejna hai?` };
+    if (w.at.getTime() > now + 400 * 86400000) return { problem: "yeh tareekh bohat door hai. Kis din bhejna hai?" };
+    return { how: "at", at: w.at, label: pretty(w, tz) };
+  }
+  if (m.send === "followup" || m.send === "approve") {
+    const f = when(u.webinar, tz) ? null : when(u.followup, tz);
+    if (f || when(u.webinar, tz)) return { how: "followup", at: null, label: f ? `follow-up ke waqt (${pretty(f, tz)})` : "webinar se 5 minute pehle" };
+    if (c && c.status === "Pending" && c.followup_at && new Date(c.followup_at).getTime() > now) return { how: "followup", at: null, label: `follow-up ke waqt (${c.followup_date} ${c.followup_time})` };
+    return { problem: "is client ka aane wala follow-up nahi hai. Message kis din aur waqt bhejna hai?" };
+  }
+  return { problem: "abhi bhejna hai ya kis din aur waqt?" };
+}
+
+/** The question when an ordered message has no usable time ("" = all fine). */
+export function askTime(updates, byId, opt) {
+  return updates.filter((u) => u.delete !== true && u.message && String(u.message.text || "").trim()).map((u) => {
+    const c = byId.get(Number(u.client_id)), t = messageTime(u, c, opt);
+    return t.problem ? `*${c ? c.client_name : (u.create && u.create.name) || "?"}* ko yeh message ${t.problem}\n"${String(u.message.text).trim()}"` : "";
+  }).filter(Boolean).join("\n\n");
+}
+
+/** Client names never go to a web search. */
+export function withoutNames(text, clients) {
+  const place = new Set("austria sweden germany canada australia europe italy france poland norway finland denmark turkey dubai qatar america england portugal spain visa work permit card red white blue points fee fees job study student the and for".split(" "));
+  for (const c of clients) for (const w of nameWords(c.visa_country)) place.add(w);
+  const names = new Set(clients.flatMap((c) => nameWords(c.client_name)).filter((w) => !place.has(w)));
+  return String(text || "").replace(/\+?\d[\d\s-]{8,}\d/g, "").replace(/[a-z]{3,}/gi, (w) => (names.has(w.toLowerCase()) ? "" : w)).replace(/\s+/g, " ").trim();
 }

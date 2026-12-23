@@ -16,7 +16,7 @@ import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, DEFAULT_MODEL, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
-import { assistantPrompt, canUndo, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
+import { assistantPrompt, canUndo, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -98,10 +98,10 @@ function digitsOfJid(jid: string) {
   return String(jid || "").split("@")[0].split(":")[0].replace(/\D/g, "");
 }
 async function settingsFor(uid: string) {
-  const { data } = await db.from("user_settings").select("gemini_api_key,gemini_model,consultant_name,company_name,timezone").eq("user_id", uid).maybeSingle();
+  const { data } = await db.from("user_settings").select("gemini_api_key,groq_api_key,gemini_model,consultant_name,company_name,timezone").eq("user_id", uid).maybeSingle();
   const { data: prof } = await db.from("profiles").select("role,full_name,business_name").eq("id", uid).maybeSingle();
   return {
-    key: data?.gemini_api_key || "", model: data?.gemini_model || undefined, tz: data?.timezone || "Asia/Karachi",
+    key: data?.gemini_api_key || "", groq: data?.groq_api_key || "", model: data?.gemini_model || undefined, tz: data?.timezone || "Asia/Karachi",
     me: data?.consultant_name || prof?.full_name || "", company: data?.company_name || prof?.business_name || "",
     admin: prof?.role === "admin",
   };
@@ -346,13 +346,14 @@ async function dropStaleDrafts(s: S) {
   }
 }
 
-async function plan(s: S, ai:Awaited<ReturnType<typeof settingsFor>>, deadline: number) {
+async function plan(s: S, ai:Awaited<ReturnType<typeof settingsFor>>, deadline: number, ordered = false) {
+  if (s.mode === "manual" && !ordered) return 0; // the user orders every message himself
   const own = cleanTemplates(s.templates);
   if (!s.enabled_at || (!ai.key && !own.length)) return 0;
   const now = Date.now();
   const from = new Date(Math.max(new Date(s.enabled_at).getTime(), now - MAX_LATE_MS)).toISOString();
   // draft mode writes today's and tomorrow's messages ahead, so there is time to check them; auto mode waits until due
-  const until = s.mode === "draft" ? atLocal(addDays(local(new Date(now), ai.tz).date, 1), 24, 0, ai.tz) : new Date(now);
+  const until = s.mode !== "auto" ? atLocal(addDays(local(new Date(now), ai.tz).date, 1), 24, 0, ai.tz) : new Date(now);
   const { data: due } = await db.from("clients").select("*")
     .eq("owner_id", s.user_id).eq("status", "Pending")
     .gte("followup_at", from).lte("followup_at", until.toISOString())
@@ -408,7 +409,7 @@ async function plan(s: S, ai:Awaited<ReturnType<typeof settingsFor>>, deadline: 
 
 // ---------------------------------------------------------------- 3. random send times
 async function assignTimes(s: S, tz: string) {
-  const { data: open } = await db.from("wa_messages").select("id,send_at,for_followup_at")
+  const { data: open } = await db.from("wa_messages").select("id,send_at,for_followup_at,by_user")
     .eq("owner_id", s.user_id).eq("status", "scheduled").is("send_at", null).order("created_at", { ascending: true }).limit(100);
   if (!open?.length) return;
   const since = new Date(Date.now() - 36 * 3600_000).toISOString();
@@ -430,6 +431,11 @@ async function assignTimes(s: S, tz: string) {
   const endOf = (d: string) => atLocal(d, s.end_hour, 0, tz).getTime() - 3 * MIN;
 
   for (const m of open) {
+    // a time the user ordered himself is kept to the minute
+    if (m.by_user && m.for_followup_at && new Date(m.for_followup_at).getTime() > Date.now()) {
+      await db.from("wa_messages").update({ send_at: m.for_followup_at, updated_at: new Date().toISOString() }).eq("id", m.id).eq("status", "scheduled");
+      continue;
+    }
     // a draft approved a day early still waits for its own follow-up time
     let t = Math.max(Date.now(), m.for_followup_at ? new Date(m.for_followup_at).getTime() : 0) + rand(1, 6) * MIN;
     for (let guard = 0; guard < 400; guard++) {
@@ -506,6 +512,12 @@ async function sendOne(s: S, m: Msg, tz: string): Promise<string> {
   return "sent";
 }
 
+async function tellOwner(s: S, text: string) {
+  const box = await evo(s, "GET", `/instance/fetchInstances?instanceName=${inst(s)}`, undefined, 15_000) as any;
+  const own = digitsOfJid(String((Array.isArray(box) ? box[0] : box)?.ownerJid || ""));
+  if (own) await evo(s, "POST", `/message/sendText/${inst(s)}`, { number: own, text: `${MARK} ${text}`, linkPreview: false }, 30_000);
+}
+
 async function sendDue(s: S, tz: string) {
   const { data: due } = await db.from("wa_messages").select("*")
     .eq("owner_id", s.user_id).eq("status", "scheduled").lte("send_at", new Date().toISOString()).order("send_at", { ascending: true }).limit(2);
@@ -513,7 +525,13 @@ async function sendDue(s: S, tz: string) {
   for (const m of (due ?? []) as Msg[]) {
     const { data: claimed } = await db.from("wa_messages").update({ status: "sending", updated_at: new Date().toISOString() }).eq("id", m.id).eq("status", "scheduled").select("id");
     if (!claimed?.length) continue;
-    out.push(await sendOne(s, m, tz));
+    const r = await sendOne(s, m, tz);
+    out.push(r);
+    // an ordered message: he hears in his own chat what became of it
+    if (m.by_user && !r.startsWith("waiting") && (m.for_followup_at || r !== "sent")) {
+      const { data: k } = m.client_id ? await db.from("clients").select("client_name").eq("id", m.client_id).maybeSingle() : { data: null };
+      await tellOwner(s, r === "sent" ? `📤 *${k?.client_name ?? "Client"}* ko message chala gaya:\n"${m.body}"` : `⚠️ *${k?.client_name ?? "Client"}* ko message NAHI gaya (${r.replace(/^\w+: /, "")}):\n"${m.body}"`).catch((e) => console.error("tell", e));
+    }
     if (out.length === 1 && (due ?? []).length > 1) await new Promise((r) => setTimeout(r, rand(20_000, 45_000))); // never two at the same second
   }
   // stuck "sending" (function died mid-send) -> failed, never resent automatically (it may have gone out)
@@ -627,12 +645,22 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
       }
     }
     const cl = c!;
-    let msg = waiting.find((m) => m.client_id === cl.id);
+    const mineAll = waiting.filter((m) => m.client_id === cl.id);
+    const msg = mineAll.find((m) => m.id === Number(u.waiting_id)) ?? (mineAll.length === 1 ? mineAll[0] : undefined);
     // a message he dictated earlier moves along with the follow-up
-    if (msg && (p.fields.followup_at || p.fields.phone)) await dropStaleDrafts(s);
+    if (mineAll.length && (p.fields.followup_at || p.fields.phone)) await dropStaleDrafts(s);
     const text = String(u.message?.text || "").trim().slice(0, 2000);
     const phone = linkedPhone(cl.phone);
+    const plan1 = text ? messageTime(u, cl, { tz }) as { how?: string; at?: Date | null; label?: string; problem?: string } : {};
+    // only the one message he meant is replaced; another message for the same client stays
+    const old = text && phone && !plan1.problem ? waiting.find((m) => m.id === Number(u.message.replace) && m.client_id === cl.id && m.by_user && m.kind === "chat") : null;
+    if (old) {
+      const r = await db.from("wa_messages").update({ status: "skipped", error: "Replaced by a new message", updated_at: new Date().toISOString() }).eq("id", old.id).in("status", ["draft", "scheduled"]).select("id");
+      if (r.data?.length) { changes.push({ type: "message", name: cl.client_name, id: old.id, before: { body: old.body, status: old.status, error: "" } }); p.lines.push("Purana message hata diya"); }
+      else p.problems.push("Purana message badal nahi saka, shayad ja chuka hai");
+    }
     if (text && !phone) p.problems.push("Is client ka number nahi hai, message nahi rakha");
+    else if (text && plan1.problem) p.problems.push(`Message nahi rakha: ${plan1.problem}`);
     else if (text && u.message.send === "now" && queue) {
       const m = await db.from("wa_messages").insert({ owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "chat", status: "scheduled", body: text, by_user: true }).select("id").single();
       if (m.error) p.problems.push(`Message nahi rakha (${m.error.message})`);
@@ -650,10 +678,19 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
         if (!m.error) await db.from("wa_messages").update({ status: "failed" }).eq("id", (m.data as Msg).id).eq("status", "scheduled");
         p.problems.push(`Message nahi gaya (${r})`);
       }
+    } else if (text && plan1.how === "at") {
+      const at = plan1.at!.toISOString();
+      const m = await db.from("wa_messages").insert({ owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "chat", status: "scheduled", for_followup_at: at, send_at: at, body: text, by_user: true }).select("id").single();
+      if (m.error) p.problems.push(`Message nahi rakha (${m.error.message})`);
+      else {
+        changes.push({ type: "message", name: cl.client_name, id: m.data.id, before: null });
+        p.lines.push(`🕒 Message set hai, ${plan1.label} par jayega: "${text}"`);
+        if (!s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
+      }
     } else if (text) {
       if (cl.status !== "Pending" || !cl.followup_at) p.problems.push(`Message nahi rakha: pehle follow-up ka din batayein. Message: "${text}"`);
       else {
-        const go = u.message.send === "approve" || s.mode === "auto";
+        const go = true; // he has seen the text and the time and said yes
         const row = { owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "followup", for_followup_at: cl.followup_at, status: go ? "scheduled" : "draft", send_at: null, body: text, error: "", by_user: true, updated_at: new Date().toISOString() };
         const { data: ex } = await db.from("wa_messages").select("*").eq("client_id", cl.id).eq("kind", "followup").eq("for_followup_at", cl.followup_at).maybeSingle();
         if (ex && ["sent", "sending"].includes(ex.status)) p.problems.push("Is follow-up ka message ja chuka hai");
@@ -668,12 +705,12 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
         }
       }
     } else if (u.waiting_message === "approve" || u.waiting_message === "skip") {
-      if (!msg) p.problems.push("Is client ka koi message intezar mein nahi");
+      if (!msg) p.problems.push(mineAll.length ? `Is client ke ${mineAll.length} messages intezar mein hain, batayein kaun sa` : "Is client ka koi message intezar mein nahi");
       else {
         const r = await db.from("wa_messages").update({ status: u.waiting_message === "skip" ? "skipped" : "scheduled", error: "", send_at: null, updated_at: new Date().toISOString() }).eq("id", msg.id).in("status", ["draft", "scheduled"]).select("id");
         if (r.error || !r.data?.length) p.problems.push("Message ab tabdeel nahi ho sakta");
         else {
-          changes.push({ type: "message", name: cl.client_name, id: msg.id, before: { body: msg.body, status: "draft", error: "" } });
+          changes.push({ type: "message", name: cl.client_name, id: msg.id, before: { body: msg.body, status: msg.status, error: "" } });
           p.lines.push(u.waiting_message === "skip" ? "Message rok diya" : "Message approve, follow-up ke waqt jayega");
           if (u.waiting_message === "approve" && !s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
         }
@@ -745,7 +782,25 @@ async function messageRules(uid: string) {
   return (data ?? []).map((m) => String(m.body));
 }
 
+/** Free web search with the user's Groq key (its model opens the pages itself). */
+async function groqSearch(key: string, q: string) {
+  const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(28_000),
+    body: JSON.stringify({ model: "openai/gpt-oss-120b", reasoning_effort: "low", max_completion_tokens: 3000, tools: [{ type: "browser_search" }], tool_choice: "required",
+      messages: [{ role: "user", content: `Search the web, official government pages first, then answer in simple Roman Urdu (Latin letters; keep official English terms) for a WhatsApp message: short lines starting with •, *bold* with single stars, no tables, no links, no citation marks. Only what the pages say. First find the official overview of ALL categories or permit types and open the page of each, so that none is missing. If the rule differs by category or permit type, give every category on its own line with its own number. Today is ${new Date().toISOString().slice(0, 10)}. Question (may be in Roman Urdu): ${q}` }] }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Groq ${r.status}`);
+  const m = j.choices?.[0]?.message ?? {};
+  const text = String(m.content || "").replace(/【[^】]*】/g, "").trim().slice(0, 4000);
+  const seen = (m.executed_tools ?? []).map((x: any) => String(x.output || "")).join("\n");
+  const sites = [...new Set([...seen.matchAll(/†((?:[a-z0-9-]+\.)+[a-z]{2,})】|URL: https?:\/\/((?:[a-z0-9-]+\.)+[a-z]{2,})/gi)].map((x) => (x[1] || x[2]).toLowerCase().replace(/^www\./, "")).filter((x) => x !== "exa.ai"))].slice(0, 4);
+  if (!text || !sites.length) throw new Error("Groq gave no checked answer");
+  return `${text}\nSources: ${sites.join(", ")}`;
+}
+
 async function webSearch(ai: Ai, q: string) {
+  if (ai.groq) { try { return await groqSearch(ai.groq, q); } catch (e) { console.error("groq search", (e as Error).message); } }
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ai.model || DEFAULT_MODEL)}:generateContent`, {
     method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": ai.key }, signal: AbortSignal.timeout(25_000),
     body: JSON.stringify({ contents: [{ parts: [{ text: `Search the web and answer briefly with facts, dates and the source names. Prefer official government pages. If the rule differs by category or permit type, give every category with its own number. Today is ${new Date().toISOString().slice(0, 10)}. Question: ${q}` }] }], tools: [{ google_search: {} }] }),
@@ -825,9 +880,8 @@ async function look(uid: string, ai: Ai, x: Record<string, any>, clients: Full[]
     return `${sum}\nEXACT COUNTS (day | what: number). Today is ${local(new Date(), ai.tz).date}; a day or kind that is missing = 0:\n${[...n].sort().reverse().map(([k, v]) => `${k}: ${v}`).join("\n") || "(nothing)"}\nLIST:\n${m.slice(0, 80).map((q) => `${byId.get(q.client_id)?.client_name ?? "?"} | ${q.kind === "followup" ? "follow-up agent" : "ordered by him"} | ${q.status} | ${q.sent_at ? `sent ${day(q.sent_at)}` : q.for_followup_at ? `for follow-up ${day(q.for_followup_at)}` : day(q.created_at)} | ${String(q.body).replace(/\s+/g, " ").slice(0, 120)}${q.error ? ` | ${q.error}` : ""}`).join("\n")}`;
   }
   if (x.tool === "web") {
-    let q = String(x.question || "").slice(0, 300);
+    const q = withoutNames(String(x.question || "").slice(0, 300), clients); // never a client's name or number
     if (!q) return "(no question)";
-    q = q.replace(/\+?\d[\d\s-]{8,}\d/g, ""); // never a phone number
     return await webSearch(ai, q);
   }
   return `unknown tool ${x.tool}`;
@@ -856,6 +910,7 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   const slots = (sl.data ?? []).map((x: any) => String(x.slot)) as string[];
   const waiting = (dr.data ?? []) as Msg[];
   const fmt = (iso: string) => `${new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso))} (${Math.round((Date.now() - new Date(iso).getTime()) / MIN)} min ago)`;
+  const fmtAt = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso));
   const seen = new Set<number>();
   const before = pv.data?.[0];
   const asked = !o.scheduled && before?.status === "asked" && before.pending && Date.now() - new Date(before.created_at).getTime() < 30 * MIN ? before : null;
@@ -865,6 +920,7 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   const counts = (await look(uid, ai, { tool: "messages", days: 7 }, clients).catch(() => "")).split("\nLIST:")[0];
   let sound = o.sound, text = o.raw, details = "", heard = "", j: Record<string, any> = {};
   const followups = followupDays(clients, local(new Date(), ai.tz).date);
+  let onlyWeb = true; // nothing but the web was looked at
   let web = ""; // what Google really answered: a source is only shown when it was really searched
   for (let round = 0; round < 6; round++) {
     const left = o.deadline - Date.now();
@@ -872,7 +928,7 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
     j = await askGeminiJson(assistantPrompt({
       now: new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, dateStyle: "full", timeStyle: "short" }).format(new Date()),
       calendar: calendar(ai.tz), clients, slots, text, voice: !!sound, processing: !!jb.data?.length, calls, chats,
-      history: o.scheduled ? [] : [...(hs.data ?? [])].reverse(), drafts: waiting, memory: mm.data ?? [], tasks, templates: cleanTemplates(s.templates),
+      history: o.scheduled ? [] : [...(hs.data ?? [])].reverse(), drafts: waiting.map((m) => ({ ...m, when: m.status === "scheduled" && (m.send_at || m.for_followup_at) ? fmtAt(m.send_at || m.for_followup_at!) : "" })), memory: mm.data ?? [], tasks, templates: cleanTemplates(s.templates),
       settings: `${s.enabled ? "ON" : "OFF"}, mode ${s.mode}, max ${s.daily_cap} a day, ${s.start_hour}:00-${s.end_hour}:00, days ${s.work_days} (0 = Sunday), gap ${s.min_gap_min}-${s.max_gap_min} min, reads replies: ${s.agent_enabled}, WhatsApp ${s.conn_state}`,
       pending: asked ? String(asked.reply) : "", details, canLook, scheduled: !!o.scheduled, counts, followups,
     }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, deadline: Date.now() + (canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>;
@@ -884,17 +940,18 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
     if (sound && heard) { text = heard; sound = null; }
     const wants = (Array.isArray(j.lookup) ? j.lookup : []).slice(0, 5).map((x: any) => (x && typeof x === "object" ? x : { tool: "client", ids: [x] }));
     const got = await Promise.all(wants.map((x: any) => look(uid, ai, x, clients).catch((e) => `could not be read: ${(e as Error).message}`)));
-    wants.forEach((x: any, i: number) => { if (x.tool === "web") web = got[i]; });
+    wants.forEach((x: any, i: number) => { if (x.tool === "web") web = got[i]; else onlyWeb = false; });
     details = `${details}${wants.map((x: any, i: number) => `\n<<< ${JSON.stringify(x)}${byId.get(Number(x.id)) ? ` = ${byId.get(Number(x.id))!.client_name}` : ""}\n${got[i].slice(0, 24_000)}\n>>>\n`).join("")}`.slice(-90_000);
   }
   if (heard) j.heard = heard;
   // searched, but the model wrote no answer: he gets what Google said
-  if (web && !String(j.answer || "").trim() && !["update", "confirm", "cancel", "undo"].includes(j.intent)) { j.intent = "question"; j.answer = web.startsWith("could not be read") ? "Google search abhi nahi chal saki, is liye pakka jawab nahi de sakta." : web.split("\nSources: ")[0]; }
+  if (web && !String(j.answer || "").trim() && !["update", "confirm", "cancel", "undo"].includes(j.intent)) { j.intent = "question"; j.answer = web.startsWith("could not be read") ? "Web search abhi nahi chal saki, is liye pakka jawab nahi de sakta." : web.split("\nSources: ")[0]; }
   if (j.intent === "question" && j.answer && (web || needsWeb(heard || text))) {
     const src = web.split("\nSources: ")[1] || "";
     // without a real search no rule or number is given: a wrong one could reach a client
-    j.answer = src && !src.startsWith("none") ? `${String(j.answer).trim()}\n\n_Google par dekha: ${src}_`
-      : "⚠️ Is ka pakka jawab Google par dekhe baghair dena theek nahi, aur Google search abhi nahi chal saki (Gemini key ki search limit). Ghalat maloomat dene se behtar hai ke yeh official website par dekh lein.";
+    // a pure rule question gets the search answer word for word: a second model mixed the categories up
+    j.answer = src && !src.startsWith("none") ? `${(onlyWeb && needsWeb(heard || text) ? web.split("\nSources: ")[0] : String(j.answer)).trim()}\n\n_Web par dekha: ${src}. Client ko batane se pehle official page par ek nazar zaroor dalein._`
+      : "⚠️ Is ka pakka jawab web par dekhe baghair dena theek nahi, aur search abhi nahi chal saki (free limit). Ghalat maloomat dene se behtar hai ke yeh official website par dekh lein.";
   }
   if (j.intent === "lookup" && String(j.answer || "").trim()) j.intent = "question"; // out of time for more looks: what it knows is the answer
   // today's numbers are written by code, the model only says that he asked for them
@@ -935,7 +992,7 @@ async function carryExtra(s: S, ai: Ai, e: ReturnType<typeof cleanExtra>, change
       const del = await db.from("wa_messages").delete().eq("owner_id", uid).eq("kind", "followup").eq("status", "draft").eq("by_user", false).select("id");
       out.push(`${del.data?.length ?? 0} purane AI drafts hataye.`);
     } else await dropStaleDrafts(s);
-    const n = await plan(s, ai, Date.now() + 15_000);
+    const n = await plan(s, ai, Date.now() + 15_000, true);
     out.push(n ? `✍️ ${n} message likh diye. Baqi hon to chand minute mein khud likhe jayenge.` : "✍️ Abhi likhne ke liye koi naya follow-up nahi tha.");
   }
 }
@@ -1030,11 +1087,15 @@ async function command(s: S, d: Record<string, any>, own: string) {
       if (j.intent === "question" && j.answer) return await finish("answered", String(j.answer), heard);
       const hasSet = set && typeof set === "object" && (Object.keys(cleanSettings(set)).length || set.add_message || set.remove_message);
       if (j.intent !== "update" || (!ups.length && !hasSet && !hasExtra(extra))) return await finish("asked", String(j.ask || j.answer || "Samajh nahi aaya. Client ka naam aur kaam dobara batayein."), heard);
+      const noTime = askTime(ups, byId, { tz: ai.tz });
+      if (noTime) return await finish("asked", noTime, heard);
       // the model sometimes picks another client when the name is not in the CRM: code compares the names
       const latin = !sound && /[a-z]{2}/i.test(raw) ? raw : String(j.heard || raw);
-      const doubt = wrongClient(ups, byId, latin);
-      const q = [doubt, confirmText(ups, set, byId)].filter(Boolean).join("\n\n");
-      if (q) return await finish("asked", `${q}\n\nKar dun? *haan* ya *nahi* likhein.`, { ...heard, pending: { updates: ups, settings: set, extra } });
+      // "kal 11 baje" right after our question is about the client of that question
+      const same = new Set(((asked?.pending?.updates ?? []) as Array<Record<string, any>>).map((u) => Number(u.client_id)));
+      const doubt = wrongClient(ups.filter((u) => !same.has(Number(u.client_id))), byId, latin);
+      const q = [doubt, confirmText(ups, set, byId, ai.tz)].filter(Boolean).join("\n\n");
+      if (q) return await finish("asked", `${q}\n\nKar dun? *haan* ya *nahi* likhein.${ups.some((u) => u.message?.text) ? " Waqt ya alfaaz badalne hon to woh likh dein." : ""}`, { ...heard, pending: { updates: ups, settings: set, extra } });
     }
     const { changes, out } = await carryOut(s, ai.tz, slots, clients, waiting, ups, set, ins.data.id);
     await carryExtra(s, ai, extra, changes, out);
@@ -1107,7 +1168,8 @@ async function hook(token: string, body: Record<string, any>) {
     });
     // a client's reply (or the consultant writing by hand) cancels anything queued for this client
     await db.from("wa_messages").update({ status: "cancelled", error: fromMe ? "You wrote to the client yourself" : "Client replied on WhatsApp", updated_at: new Date().toISOString() })
-      .eq("client_id", clientId).neq("kind", "test").in("status", ["draft", "scheduled"]);
+      .eq("client_id", clientId).neq("kind", "test").in("status", ["draft", "scheduled"])
+      .or("kind.eq.followup,for_followup_at.is.null"); // a message he ordered for a fixed time still goes out
   }
   return new Response("ok");
 }
@@ -1174,7 +1236,7 @@ async function appAction(req: Request, body: Record<string, any>) {
       // the user's own messages changed: write the waiting drafts again (approved and sent ones stay as they are)
       const del = await db.from("wa_messages").delete().eq("owner_id", S0.user_id).eq("kind", "followup").eq("status", "draft").eq("by_user", false).select("id");
       if (del.error) throw del.error;
-      const planned = S0.enabled ? await plan(S0, ai, Date.now() + 60_000) : 0;
+      const planned = S0.enabled ? await plan(S0, ai, Date.now() + 60_000, true) : 0;
       return Response.json({ removed: del.data?.length ?? 0, planned });
     }
     if (a === "run") {
