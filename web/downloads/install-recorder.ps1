@@ -58,6 +58,12 @@ try {
     $s.TargetPath = $pyw; $s.Arguments = "`"$script`""; $s.WorkingDirectory = $Dir; $s.Save()
 } catch { }
 
+# an older copy (exe or script) must not keep running next to this one
+Get-CimInstance Win32_Process -Filter "Name='FollowFK-Recorder.exe' or Name='pythonw.exe' or Name='python.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -eq "FollowFK-Recorder.exe" -or $_.CommandLine -like "*followfk_recorder.py*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 1
+
 Say "Starting... log in with your FollowFK email and password in the window that opens."
 Start-Process $pyw -ArgumentList "`"$script`""
 Write-Host "  Done. After login the recorder works in the background and starts with Windows." -ForegroundColor Green

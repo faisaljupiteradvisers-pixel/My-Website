@@ -48,7 +48,7 @@ function calendar(tz) {
 }
 
 // ---------- prompt ----------
-export function buildPrompt({ mode, me, company, tz, slots, clientHint, recordedAt }) {
+export function buildPrompt({ mode, me, company, tz, slots, clientHint, recordedAt, app = "" }) {
   const when = recordedAt ? new Date(recordedAt) : new Date();
   const now = new Intl.DateTimeFormat("en-GB", { timeZone: tz, dateStyle: "full", timeStyle: "short" }).format(new Date());
   const callTime = new Intl.DateTimeFormat("en-GB", { timeZone: tz, dateStyle: "full", timeStyle: "short" }).format(when);
@@ -61,18 +61,20 @@ export function buildPrompt({ mode, me, company, tz, slots, clientHint, recorded
   const webinar = slots && slots.length
     ? `The consultant runs webinars at: ${slots.join(", ")}. If one is agreed, set "webinar_time" to that exact slot, add a follow-up step 5 minutes before it, then a post-webinar follow-up step (agreed time, or next day 10:00 AM).`
     : `If a webinar/online session is agreed, set "webinar_time" to its time.`;
+  const meeting = meetingApp(app);
   return `You are an expert CRM assistant for a visa / immigration consultant: ${who}.
 Current local date & time: ${now} (${tz}).
 ${Math.abs(Date.now() - when.getTime()) > 30 * 60000 ? `This call took place on: ${callTime}. Resolve 'aaj', 'kal' etc. relative to THE CALL DATE, and never schedule a follow-up in the past: if an agreed time has already passed, use the next sensible time from now.\n` : ""}Calendar (convert 'aaj', 'kal', 'parson', weekday names, 'next week' to exact dates):
 ${calendar(tz)}
 ${clientHint ? `The consultant's phone says this call was with: ${clientHint}\n` : ""}
-${audioNote}
+${audioNote}${meeting ? `\nThis was an online ${meeting.toUpperCase()} MEETING, not a normal phone call. More than one person may speak on the client side.` : ""}
 The conversation is usually in Urdu / Punjabi / English mix. Transcribe it in natural Roman Urdu exactly as spoken (no translation).
 Long calls: put every important fact in crm_notes, but keep "conversation" to at most 250 turns: for calls over about 20 minutes, keep the key exchanges (requirements, numbers, objections, agreed next steps) and drop small talk and repeats. Always finish the JSON.
 
 Return ONLY valid JSON with these keys:
 {
   "is_meaningful_call": true,               // false only if unanswered / silence / no real conversation
+  "recording_type": "call|zoom|voice_message|not_a_call", // zoom = online Zoom meeting; voice_message = only one person speaks and nobody answers (a WhatsApp voice note being recorded or played); not_a_call = video, music, dictation
   "client_name": "",                        // exact client name if spoken (never the consultant's name)
   "phone": "",                              // only if a phone number was spoken
   "visa_country": "",                       // country / visa program discussed
@@ -92,21 +94,29 @@ Follow-up rules (act like a careful personal assistant who listened to the whole
 4. "followup_action": short English title (4-8 words), e.g. "Collect documents from client". "note": 1-2 English sentences on exactly what to do and the context from the call so the consultant remembers (who said what, amounts, documents). "whatsapp_msg": a short (max 115 chars) natural Roman Urdu message from the consultant to the client for that step.
 Sort all steps by date/time. ${webinar}
 
-FORMAT A — "crm_notes" (English, never invent anything; use \\n line breaks):
-Client Profile & Call Update – [Country & Visa Program]
+FORMAT A — "crm_notes" (simple English facts about the CLIENT; use \\n line breaks; these headings in this order):
+Client Profile:
+[One "Label: value" line per fact, ONLY facts actually said on the call, in this order:] Age: / Education: / Work Experience: / Occupation: / Marital Status: / Children: / Location: / English Test: / Travel History: / Previous Refusals: / Visa Interest:
 
-Client Name: [name]
-[Only fields actually mentioned:] Education: / Work Experience: / Occupation / Business: / Marital Status: / Travel History: / Location: / Countries of Interest: / Visa Preference:
+Client Details:
+• [Topic: everything else the client told about their own situation, one fact per line, in the order they said it: budget, family, business, documents, timeline, questions, worries, decisions]
 
-Discussion Summary:
+Options Presented:
+• [each option the consultant offered: country, visa programme, package / fee, webinar or meeting time]: [the client's answer: Selected / Interested / Not interested / Will decide, with the reason if given]
+Client Selected: [the option(s) the client finally chose, or "Not decided yet"]
+(leave out this whole section if no option was offered)
 
-[2-4 first-person paragraphs: "Had a detailed discussion with the client...", "I explained...", "The client mentioned..."]
+${meeting ? "Meeting" : "Call"} Summary:
+• Client: [short point: what the client said or asked]
+• Consultant: [short point: what the consultant answered or explained]
+(the conversation in brief, in the order it happened: 4-8 short lines, up to 12 for calls over 20 minutes; always include this section)
 
-Current Status: [stage]
-
-Agreed Next Steps:
-• [date, time – what will happen – who asked for it] (one line per follow-up step, same as followup_chain)
-
+Rules for crm_notes:
+- Do NOT write the client's name (the CRM already shows it above the notes); write "Client" if needed.
+- Do NOT write the consultant's name, the company's name, or the consultant's introduction, greetings or general sales talk. In the summary use only the words "Client" and "Consultant", and give the consultant's side as the specific answers, options, fees and promises given to this client.
+- No paragraphs like "Had a detailed discussion with the client". Short, clear lines only.
+- Accuracy first: keep numbers, years, degrees, amounts and countries exactly as said. If the client corrected something, use the final version. Never guess: leave out a field that was not mentioned, and add "(not clear)" to a detail that was hard to hear. Never record the consultant's examples or questions as facts about the client.
+- Do NOT write follow-ups or next steps here; the CRM adds them at the end from followup_chain.
 FORMAT B — "call_assessment" (English):
 Call Rating: X/10
 [1-line reason]
@@ -294,8 +304,40 @@ export async function analyzeCall(blob, { key, model, timeoutMs = 170000, compac
   return out;
 }
 
+/** "Zoom" / "Teams" when the recorder says the call was an online meeting, else "". */
+function meetingApp(app) {
+  const m = String(app || "").match(/zoom|teams/i);
+  return m ? (/zoom/i.test(m[0]) ? "Zoom" : "Teams") : "";
+}
+
+/** CRM notes: no name lines (the CRM shows the name above), and the real follow-up dates always at the end. */
+function finishNotes(raw, chain, meeting) {
+  const kept = [];
+  let skipping = false; // inside a follow-up section the AI wrote anyway
+  for (const line of String(raw || "").replace(/\r/g, "").split("\n")) {
+    const t = line.replace(/\*\*/g, "").trim();
+    if (/^(?:agreed )?(?:next steps?|(?:next )?follow[- ]?ups?)\s*:?$/i.test(t)) { skipping = true; continue; }
+    if (skipping && /^[^•\-*].{1,60}:$/.test(t)) skipping = false;
+    if (skipping || /^[•\-*]?\s*(?:client(?:'s)? name|name|consultant name)\s*:|^(?:zoom|teams) meeting\b.{0,3}$/i.test(t)) continue;
+    kept.push(t);
+  }
+  const body = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!body) return "";
+  const day = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  const steps = chain.map((s) => {
+    const d = new Date(`${s.date}T00:00:00Z`);
+    return `• ${isNaN(d) ? s.date : day.format(d)}, ${s.time} – ${s.action || s.note || "Follow up"}${s.source === "client" ? " (agreed on the call)" : " (suggested)"}`;
+  });
+  return `${meeting ? `${meeting} Meeting\n\n` : ""}${body}\n\nNext Follow-ups:\n${steps.length ? steps.join("\n") : "• No follow-up date agreed"}`;
+}
+
 /** Turns the AI JSON into the text formats the CRM stores. */
-export function formatResult(ai) {
+export function formatResult(ai, { app = "", mode = "" } = {}) {
+  const type = String(ai.recording_type || "");
+  const meeting = meetingApp(app) || (type === "zoom" ? "Zoom" : "");
+  // the PC recorder starts by itself, so a voice note or a video must never become a call in the CRM
+  const notCall = mode === "pc" && /^(voice_message|not_a_call)$/.test(type);
+  const summary = String(ai.summary || "").trim();
   const conv = Array.isArray(ai.conversation)
     ? ai.conversation.map((t) => `${/^me$/i.test(t.speaker) ? "Me" : "Client"}: ${String(t.text || "").trim()}`).filter((l) => l.length > 8).join("\n")
     : String(ai.conversation || "");
@@ -305,14 +347,14 @@ export function formatResult(ai) {
     .sort((a, b) => (a.date + to24(a.time)).localeCompare(b.date + to24(b.time)));
   const q = String(ai.lead_quality || "").trim();
   return {
-    meaningful: ai.is_meaningful_call !== false,
+    meaningful: ai.is_meaningful_call !== false && !notCall,
     client_name: String(ai.client_name || "").trim(),
     phone: String(ai.phone || "").trim(),
     visa_country: String(ai.visa_country || "").trim(),
     lead_quality: ["Hot", "Good", "Average", "Cold"].includes(q) ? q : "",
-    summary: String(ai.summary || "").trim(),
+    summary: summary && meeting ? `[${meeting} Meeting] ${summary}` : summary,
     conversation: conv,
-    crm_notes: String(ai.crm_notes || "").trim(),
+    crm_notes: finishNotes(ai.crm_notes, chain, meeting),
     ai_assessment: String(ai.call_assessment || "").trim(),
     chain,
     webinar_time: String(ai.webinar_time || "").trim(),
@@ -342,6 +384,7 @@ function followupFields(dateStr, time12, tz) {
  */
 export function planSave({ r = {}, typed = null, clients = [], pinned = null, tz, slots = [] }) {
   r = { ...r };
+  const heard = r.client_name || ""; // the name said on the call, before a typed / contact name replaces it
   if (typed && typed.name) r.client_name = typed.name;
   if (typed && typed.phone) r.phone = typed.phone;
   const phone = normalizePhone(r.phone);
@@ -358,6 +401,12 @@ export function planSave({ r = {}, typed = null, clients = [], pinned = null, tz
   if (r.summary) {
     const prev = String((target && target.discussion_notes) || "").trim();
     fields.discussion_notes = (prev && !prev.includes(r.summary) ? `${r.summary}\n---\n${prev}` : r.summary).slice(0, 4000);
+  }
+  // The call notes carry no name any more, so keep a clearly different name here: the WhatsApp agent's name check needs it.
+  const saved = (target && target.client_name) || (typed && typed.name) || "";
+  const parts = (s) => s.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2).map((w) => w.slice(0, 3));
+  if (heard && fields.discussion_notes && parts(saved).length && !/^Unknown caller/.test(saved) && parts(heard).length && !parts(heard).some((w) => parts(saved).includes(w))) {
+    fields.discussion_notes = fields.discussion_notes.replace(r.summary, () => `${r.summary}\nClient Name: ${heard} (heard on the call)`).slice(0, 4000);
   }
   // never schedule into the past (e.g. an old recording processed late)
   const chain = (r.chain || []).filter((s) => { const at = zonedToDate(s.date, s.time, tz); return at && at.getTime() > Date.now() - 60000; });

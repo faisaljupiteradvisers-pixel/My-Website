@@ -1,6 +1,6 @@
-﻿// FollowFK service worker: makes the site installable and shows push notifications.
+// FollowFK service worker: makes the site installable and shows push notifications.
 // It never caches Supabase/API data: the app always shows live data.
-const CACHE = "followfk-shell-v42";
+const CACHE = "followfk-shell-v43";
 const SHELL = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/data.js", "./js/wa.js", "./js/util.js", "./js/icons.js", "./js/recorder.js", "./js/ai-core.js", "./js/config.js", "./vendor/supabase.js", "./fonts/inter-latin-wght.woff2", "./icon.svg", "./manifest.json"];
 
 self.addEventListener("install", (e) => {

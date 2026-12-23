@@ -26,7 +26,7 @@ const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: fal
 type Job = {
   id: number; owner_id: string; source: string; device_id: string; audio_path: string; file_name: string;
   mime: string; duration_sec: number; recorded_at: string; mode: "file" | "pc" | "mic";
-  name_hint: string; phone_hint: string; attempts: number;
+  name_hint: string; phone_hint: string; attempts: number; app: string | null;
 };
 
 const minutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
@@ -67,6 +67,17 @@ async function processJob(job: Job) {
     await setJob(job.id, { status: "queued", next_try_at: minutes(24 * 60), last_error: "inactive: account is paused or expired", attempts: 0 });
     return;
   }
+  // Two copies of an old PC recorder (before 1.2.6) could record the same call twice: only the first one counts.
+  if (job.source === "pc" && job.device_id) {
+    const at = new Date(job.recorded_at).getTime();
+    const { data: twin } = await db.from("call_jobs").select("id")
+      .eq("owner_id", job.owner_id).eq("source", "pc").eq("device_id", job.device_id).lt("id", job.id).neq("status", "failed")
+      .gte("recorded_at", new Date(at - 10_000).toISOString()).lte("recorded_at", new Date(at + 10_000).toISOString()).limit(1);
+    if (twin && twin.length) {
+      await setJob(job.id, { status: "skipped", last_error: "Duplicate of another recording of the same call" });
+      return;
+    }
+  }
   const { data: s } = await db.from("user_settings").select("gemini_api_key,groq_api_key,gemini_model,consultant_name,company_name,timezone").eq("user_id", job.owner_id).single();
   const tz = s?.timezone || "Asia/Karachi";
   const { data: tpl } = await db.from("webinar_templates").select("slot").eq("owner_id", job.owner_id);
@@ -85,10 +96,10 @@ async function processJob(job: Job) {
     result = formatResult(await analyzeCall(blob, {
       key: s?.gemini_api_key || "", groqKey: s?.groq_api_key || "", model: s?.gemini_model, mode: job.mode,
       me: s?.consultant_name || prof?.full_name, company: s?.company_name || prof?.business_name,
-      tz, slots, clientHint: hint, recordedAt: job.recorded_at,
+      tz, slots, clientHint: hint, recordedAt: job.recorded_at, app: job.app || "",
       timeoutMs: 70000, // stay inside the Edge Function time limit; a slow model hands over to the light one
       compact: /could not be read/.test((job as unknown as { last_error?: string }).last_error || ""), // last reply was cut off (very long call)
-    }));
+    }), { app: job.app || "", mode: job.mode });
   } catch (e) {
     const code = (e as { code?: string }).code || "net";
     const msg = `${code}: ${(e as Error).message}`.slice(0, 500);

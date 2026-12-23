@@ -187,7 +187,7 @@ CLIENT RECORD (CRM, may be in Roman Urdu or English; may contain tags):
 - Notes: ${(c.discussion_notes || "").slice(0, 1800) || "(none)"}
 
 LAST CALL NOTES:
-${calls.map((k) => `[${k.call_date.slice(0, 10)}] ${String(k.crm_notes || "").slice(0, 900)}`).join("\n") || "(none)"}
+${calls.map((k) => `[${k.call_date.slice(0, 10)}] ${String(k.crm_notes || "").slice(0, 1800)}`).join("\n") || "(none)"}
 
 EARLIER WHATSAPP CHAT (oldest first):
 ${chat || "(no chat yet)"}

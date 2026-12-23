@@ -34,7 +34,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -423,7 +423,7 @@ def call_window_title() -> str:
         low = t.lower()
         if "followfk" in low or "callscribe" in low:
             continue
-        # browser tabs ("â€¦ video call tutorial - Google Chrome") are not calls; browsers are found via the mic
+        # browser tabs ("… video call tutorial - Google Chrome") are not calls; browsers are found via the mic
         if any(b in low for b in ("google chrome", "microsoft edge", "mozilla firefox", "brave", "opera", "youtube")):
             continue
         if any(w in low for w in ("voice call", "video call", "audio call", "whatsapp call")):
@@ -435,7 +435,7 @@ def whatsapp_window_name() -> str:
     """WhatsApp's call window title is usually the contact's name."""
     found = [t for t in _window_titles() if any(k in t.lower() for k in ("voice call", "video call", "audio call", "calling")) and "followfk" not in t.lower()]
     for t in found:
-        for sep in (" - ", " | ", " â€“ "):
+        for sep in (" - ", " | ", " – "):
             t = t.split(sep)[0]
         t = t.replace("Voice call", "").replace("Video call", "").replace("WhatsApp", "").strip(" -:|")
         if 2 <= len(t) <= 40:
@@ -622,7 +622,7 @@ class Engine:
     def __init__(self, ui_update):
         self.rec = Recorder()
         self.ui_update = ui_update
-        self.status = "Startingâ€¦"
+        self.status = "Starting…"
         self.service_on = True
         self.last_error = ""
         self.manual = False
@@ -653,7 +653,7 @@ class Engine:
                 self.manual = True
                 self.rec.start("Manual recording")
                 self._live("recording", source="Manual recording", since=datetime.now(timezone.utc).isoformat(), who="")
-                self._set("Recording (manual)â€¦ press Stop when the call ends")
+                self._set("Recording (manual)… press Stop when the call ends")
             except Exception as e:
                 self.manual = False
                 self._set(f"Could not start recording: {e}")
@@ -669,7 +669,7 @@ class Engine:
             self._wake.set()
         else:
             self._live("idle", note="too short, silent or voice note: not saved")
-        self._set("Waiting for a callâ€¦")
+        self._set("Waiting for a call…")
 
     def _watch(self):
         on, off = 0, 0
@@ -705,7 +705,7 @@ class Engine:
                         try:
                             self.rec.start(src)
                             self._live("recording", source=src, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
-                            self._set(f"Recording {src} callâ€¦")
+                            self._set(f"Recording {src} call…")
                         except Exception as e:
                             self.last_error = f"Recording could not start: {e}"
                             log(self.last_error); time.sleep(5)
@@ -723,7 +723,7 @@ class Engine:
                             try:
                                 self.rec.start(src)
                                 self._live("recording", source=src, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
-                                self._set(f"Recording {src} callâ€¦")
+                                self._set(f"Recording {src} call…")
                             except Exception as e:
                                 self.last_error = f"Recording could not start: {e}"
                                 log(self.last_error)
@@ -734,7 +734,7 @@ class Engine:
                         if off >= 3:
                             self._finish(); off = 0
                     elif not self.status.startswith("Waiting"):
-                        self._set("Waiting for a callâ€¦")
+                        self._set("Waiting for a call…")
             except Exception as e:
                 log("watch error: " + repr(e))
             time.sleep(1.0)
@@ -772,7 +772,7 @@ class Engine:
                 "source": "pc", "device_id": device_id(), "file_key": f"pc_{device_id()[:8]}_{audio.name}",
                 "audio_path": path, "file_name": audio.name, "mime": "audio/ogg", "size_bytes": audio.stat().st_size,
                 "duration_sec": meta["seconds"], "recorded_at": meta["recorded_at"], "mode": "pc",
-                "name_hint": meta.get("name_hint", "")[:80], "phone_hint": "",
+                "name_hint": meta.get("name_hint", "")[:80], "phone_hint": "", "app": meta.get("source", "")[:40],
             })
             audio.unlink(missing_ok=True); meta_f.unlink(missing_ok=True)
             save_state(last_upload=time.time())
@@ -834,7 +834,7 @@ def check_for_update() -> bool:
     text = src.content.decode("utf-8")
     m = next((l for l in text.splitlines() if l.startswith('VERSION = "')), "")
     latest = m.split('"')[1] if m else ""
-    if not latest or _ver(latest) <= _ver(VERSION):
+    if not latest or _ver(latest) <= _ver(VERSION) or load_state().get("blocked_update") == latest:
         return False
     log(f"Updating {VERSION} -> {latest}")
     if getattr(sys, "frozen", False):
@@ -845,7 +845,10 @@ def check_for_update() -> bool:
             raise RuntimeError("downloaded exe looks wrong")
         new = exe.with_suffix(".new.exe"); old = exe.with_suffix(".old.exe")
         new.write_bytes(r.content)
-        old.unlink(missing_ok=True)
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:            # still running from an earlier update: use another name
+            old = exe.with_suffix(f".{int(time.time())}.old.exe")
         exe.rename(old)            # a running exe can be renamed, not overwritten
         new.rename(exe)
         cmd = [str(exe), "--background", "--after-update"]
@@ -858,7 +861,15 @@ def check_for_update() -> bool:
         os.replace(tmp, me)
         cmd = [sys.executable.replace("python.exe", "pythonw.exe"), str(me), "--background", "--after-update"]
     import subprocess
-    subprocess.Popen(cmd, creationflags=0x00000008 | 0x00000200, close_fds=True)  # DETACHED, new group
+    try:
+        subprocess.Popen(cmd, creationflags=0x00000008 | 0x00000200, close_fds=True)  # DETACHED, new group
+    except OSError:
+        if getattr(sys, "frozen", False):   # Windows blocked the new exe: put the working one back
+            exe.unlink(missing_ok=True)
+            old.rename(exe)
+            save_state(blocked_update=latest)
+            log("Windows blocked the new version. Install it with the PowerShell line on the Apps page of the CRM.")
+        raise
     log("Restarting with the new version")
     os._exit(0)
 
@@ -873,13 +884,16 @@ def exe_command() -> str:
     return f'"{sys.executable.replace("python.exe", "pythonw.exe")}" "{Path(__file__).resolve()}" --background'
 
 
-def autostart_enabled() -> bool:
+def autostart_command() -> str:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, APP_NAME)
-            return True
+            return str(winreg.QueryValueEx(k, APP_NAME)[0])
     except OSError:
-        return False
+        return ""
+
+
+def autostart_enabled() -> bool:
+    return bool(autostart_command())
 
 
 def set_autostart(on: bool):
@@ -978,7 +992,7 @@ def log_crashes():
 class App:
     INK, MUTED, PRIMARY, GREEN, RED, AMBER, BG = "#1b1b1a", "#6c6b66", "#4f46e5", "#217a4f", "#c23a2e", "#a05a06", "#f6f6fb"
 
-    def __init__(self, background: bool):
+    def __init__(self, background: bool, srv: socket.socket):
         self.root = tk.Tk()
         self.root.title(APP_NAME)
         self.root.geometry("440x520")
@@ -988,7 +1002,7 @@ class App:
         self.root.report_callback_exception = lambda *a: log("CRASH (window): " + "".join(traceback.format_exception(*a))[-1500:])
         self.engine = Engine(lambda: self.root.after(0, self.refresh))
         self.frame = None
-        self._listen_single_instance()
+        self._listen_single_instance(srv)
         self.render()
         self.engine.start()
         if background and cloud.logged_in():
@@ -996,10 +1010,8 @@ class App:
         self.root.after(1000, self.tick)
 
     # single instance: a second start just shows this window
-    def _listen_single_instance(self):
+    def _listen_single_instance(self, srv: socket.socket):
         def serve():
-            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.bind(("127.0.0.1", SINGLE_INSTANCE_PORT)); srv.listen(1)
             while True:
                 c, _ = srv.accept(); c.close()
                 self.root.after(0, self.show)
@@ -1049,11 +1061,11 @@ class App:
         email = ttk.Entry(f, font=("Segoe UI", 11)); email.pack(fill="x", pady=(2, 10), ipady=4)
         email.insert(0, load_state().get("email", ""))
         self.label(f, "Password", 9, self.MUTED)
-        pw = ttk.Entry(f, font=("Segoe UI", 11), show="â€¢"); pw.pack(fill="x", pady=(2, 12), ipady=4)
+        pw = ttk.Entry(f, font=("Segoe UI", 11), show="•"); pw.pack(fill="x", pady=(2, 12), ipady=4)
         msg = self.label(f, "", 9, self.RED)
 
         def go():
-            msg.config(text="Logging inâ€¦", fg=self.MUTED)
+            msg.config(text="Logging in…", fg=self.MUTED)
             self.root.update()
             try:
                 cloud.sign_in(email.get().strip(), pw.get())
@@ -1063,7 +1075,7 @@ class App:
                 self.render()
                 from tkinter import messagebox
                 messagebox.showinfo(APP_NAME, "Done! The recorder now works quietly in the background and starts with Windows.\n\n"
-                                    "During a call your FollowFK CRM shows \"Recordingâ€¦\", and the AI notes open there by themselves.")
+                                    "During a call your FollowFK CRM shows \"Recording…\", and the AI notes open there by themselves.")
                 self.root.withdraw()
                 os.startfile(WEB_APP)
             except Exception as e:
@@ -1077,7 +1089,7 @@ class App:
     def home(self):
         f = self.clear()
         self.label(f, "FollowFK Recorder", 16, bold=True)
-        self.label(f, f"{load_state().get('email', '')} Â· v{VERSION}", 9, self.MUTED)
+        self.label(f, f"{load_state().get('email', '')} · v{VERSION}", 9, self.MUTED)
         card = tk.Frame(f, bg="#ffffff", padx=16, pady=14, highlightthickness=1, highlightbackground="#e7e6ef")
         card.pack(fill="x", pady=14)
         self.st_title = self.label(card, "", 13, bold=True)
@@ -1116,7 +1128,7 @@ class App:
         q = len(e.pending())
         if e.rec.active:
             secs = int(time.time() - e.rec.started)
-            self.st_title.config(text=f"â— Recording {secs // 60:02d}:{secs % 60:02d}", fg=self.RED)
+            self.st_title.config(text=f"● Recording {secs // 60:02d}:{secs % 60:02d}", fg=self.RED)
             who = f" with {e.rec.name_hint}" if e.rec.name_hint else ""
             self.st_text.config(text=f"{e.rec.source}{who}. Stops by itself when the call ends.")
         else:
@@ -1133,23 +1145,40 @@ class App:
         self.root.mainloop()
 
 
+def claim_single_instance() -> socket.socket | None:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+        s.listen(5)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
 def main():
     background = "--background" in sys.argv
     # after a self-update the old copy may need a moment to exit
+    # Taking the port is the lock: Windows gives it to one copy only, even if two start in the same second
+    # (two copies used to record and upload every call twice).
+    srv = None
     for _ in range(20 if "--after-update" in sys.argv else 1):
-        try:  # already running? show it instead
-            s = socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=1)
-            s.close()
-            if "--after-update" not in sys.argv:
-                return
-            time.sleep(1)
-        except OSError:
+        srv = claim_single_instance()
+        if srv:
             break
-    else:
+        if "--after-update" in sys.argv:
+            time.sleep(1)
+    if not srv:
+        if not background:
+            try:  # already running: show that window instead
+                socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=2).close()
+            except OSError:
+                pass
         return
     if getattr(sys, "frozen", False):
         try:
-            Path(sys.executable).with_suffix(".old.exe").unlink(missing_ok=True)
+            for f in Path(sys.executable).parent.glob(Path(sys.executable).stem + "*.old.exe"):
+                f.unlink(missing_ok=True)
         except Exception:
             pass
     try:
@@ -1158,11 +1187,15 @@ def main():
         pass
     log_crashes()
     log(f"{APP_NAME} {VERSION} started")
+    # opened by hand from a new place (e.g. the PowerShell install instead of the exe): start THIS copy with Windows
+    if not background and cloud.logged_in() and autostart_enabled() and autostart_command() != exe_command():
+        set_autostart(True)
+        log("Windows start-up now uses this copy")
     # users who logged in with an older version get the keep-alive task now
     if cloud.logged_in() and autostart_enabled() and not watchdog_ok():
         set_watchdog(True)
         log("keep-alive task set (restarts the recorder if it ever stops)")
-    App(background).run()
+    App(background, srv).run()
 
 
 if __name__ == "__main__":

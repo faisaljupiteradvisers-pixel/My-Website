@@ -153,11 +153,14 @@ export function richText(text, { titleFirstLine = false } = {}) {
     if (/^[━─═_\-=~*]{4,}$/.test(line)) { closeList(); continue; }
     const bullet = line.match(/^(?:[•●▪◦·*\-–✓✔]|\d+[.)])\s+(.*)$/);
     if (bullet) {
-      (list ||= []).push(`<li>${esc(bullet[1])}</li>`);
+      // bold start: "Budget: ..." or "Fri, 25 Dec 2026, 3:00 PM – ..."
+      const lead = bullet[1].match(/^(.{6,40}?\d\s?[AP]M)\s+[–-]\s+(.+)$/i) || bullet[1].match(/^([^:.!?]{2,32}:)\s+(.+)$/);
+      (list ||= []).push(lead ? `<li><b class="r-lab">${esc(lead[1])}</b> ${esc(lead[2])}</li>` : `<li>${esc(bullet[1])}</li>`);
       first = false;
       continue;
     }
     closeList();
+    if (/^Client Name:/i.test(line)) continue; // older notes: the name is already shown above
     const score = line.match(/^(?:\S{1,3}\s*)?(Call Rating|Rating|Score)\s*:\s*(\d+(?:\.\d+)?)\s*\/\s*10\s*$/i);
     if (score) { out.push(`<div class="r-score">${esc(score[1])} <b>${esc(score[2])}</b>/ 10</div>`); first = false; continue; }
     // The column title already says "AI assessment" — drop the shouted banner line.

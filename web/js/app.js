@@ -613,13 +613,14 @@ function filteredClients() {
 function clientTable(list) {
   if (!list.length) return `<div class="empty">No clients match.</div>`;
   const shown = list.slice(0, 400);
+  const met = new Map(state.calls.filter(meetingOf).map((k) => [k.client_phone, k])); // clients with a Zoom meeting
   return `
     <div class="table-wrap"><table>
       <thead><tr><th>Client</th><th class="hide-sm">Country</th><th>Lead</th><th>Next follow-up</th><th class="hide-sm">Status</th><th class="hide-sm">Notes</th></tr></thead>
       <tbody>${shown.map((c) => `
         <tr data-action="open-client" data-id="${c.id}">
           <td><div class="row" style="flex-wrap:nowrap">${avatar(c.client_name)}
-            <div style="min-width:0"><strong class="clip">${esc(c.client_name || "Unnamed")}</strong><span class="tiny muted">${esc(displayPhone(c.phone))}</span></div></div></td>
+            <div style="min-width:0"><strong class="clip">${esc(c.client_name || "Unnamed")}</strong>${met.has(c.phone) ? `${meetingBadge(met.get(c.phone))} ` : ""}<span class="tiny muted">${esc(displayPhone(c.phone))}</span></div></div></td>
           <td class="hide-sm">${esc(c.visa_country || "—")}</td>
           <td>${qualityBadge(c.lead_quality) || "—"}</td>
           <td>${c.followup_at && c.status === "Pending" ? esc(prettyDate(c.followup_date, state.tz) + ", " + c.followup_time) : "—"}</td>
@@ -630,6 +631,12 @@ function clientTable(list) {
     <div class="tiny muted" style="padding:10px 14px">${list.length} client${list.length === 1 ? "" : "s"}${list.length > shown.length ? ` · showing first ${shown.length}, refine your search` : ""}</div>`;
 }
 
+/** "Zoom Meeting" when the notes of this call say it was an online meeting, else "". */
+function meetingOf(call) {
+  const m = String((call && call.crm_notes) || "").match(/^(?:Zoom|Teams) Meeting(?=\s*(?:\n|$))/);
+  return m ? m[0] : "";
+}
+const meetingBadge = (call) => (meetingOf(call) ? `<span class="badge webinar">${meetingOf(call)}</span>` : "");
 function callRow(c) {
   const client = state.clients.find((x) => x.phone === c.client_phone);
   const name = (client && client.client_name) || c.client_name || displayPhone(c.client_phone);
@@ -637,7 +644,7 @@ function callRow(c) {
     <div class="item" data-action="open-call" data-id="${c.id}">
       ${avatar(name)}
       <div class="main-col">
-        <div class="name">${esc(name)} ${isLinkedPhone(c.client_phone) ? "" : `<span class="badge">Not linked</span>`}</div>
+        <div class="name">${esc(name)} ${meetingBadge(c)} ${isLinkedPhone(c.client_phone) ? "" : `<span class="badge">Not linked</span>`}</div>
         <div class="sub">${esc(prettyDateTime(c.call_date, state.tz))} · ${esc(duration(c.duration_sec))}${c.visa_country ? " · " + esc(c.visa_country) : ""}</div>
       </div>
     </div>`;
@@ -1332,7 +1339,7 @@ function callCard(c) {
   const snip = String(c.crm_notes || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4).join(" · ");
   return `
     <div class="tl-item clickable" data-action="open-call" data-id="${c.id}">
-      <div class="tl-head"><strong>${esc(prettyDateTime(c.call_date, state.tz))}</strong><span class="badge">${esc(duration(c.duration_sec))}</span>${qualityBadge(c.lead_quality)}
+      <div class="tl-head"><strong>${esc(prettyDateTime(c.call_date, state.tz))}</strong><span class="badge">${esc(duration(c.duration_sec))}</span>${meetingBadge(c)}${qualityBadge(c.lead_quality)}
         <span class="spacer"></span><span class="tl-open">Open notes ${ico("arrow", 13)}</span></div>
       <div class="tl-snip">${esc(snip) || "No notes."}</div>
     </div>`;
@@ -1365,6 +1372,7 @@ function openCall(id) {
       <div style="flex:1;min-width:0">
         <h2 class="clip">${esc(name)}</h2>
         <div class="cv-meta">
+          ${meetingBadge(c)}
           <span class="num">${esc(prettyDateTime(c.call_date, state.tz))}</span>
           <span>${esc(duration(c.duration_sec))}</span>
           <span class="num">${esc(displayPhone(c.client_phone))}</span>
