@@ -340,7 +340,7 @@ function paintRecStatus(devs) {
     const age = (now - new Date(d.last_seen_at).getTime()) / 60000;
     const l = (d.setup || {}).live || {};
     const recording = l.state === "recording" && l.at && now - new Date(l.at).getTime() < 3 * 3600e3;
-    const byUser = !recording && (d.recording_on === false || (d.setup || {}).paused === true);
+    const byUser = canSwitch() && !recording && (d.recording_on === false || (d.setup || {}).paused === true);
     const on = !byUser && (recording || age < (kind === "PC" ? 20 : 45));
     const st = recording ? "rec" : on ? "on" : "off";
     const word = recording ? "Recording" : on ? "on" : "off";
@@ -733,6 +733,8 @@ function deviceSetupList(d) {
   ];
   return items.map(([k, ok]) => `<span class="badge ${ok ? "good" : "hot"}">${esc(k)}</span>`).join(" ");
 }
+/** The recorder on/off button is only for the admin account; users see the page as before. */
+const canSwitch = () => !!(state.profile && state.profile.role === "admin");
 /** On/off button of one recorder. Older recorder versions do not know it yet. */
 function recSwitch(d) {
   const s = d.setup || {}, on = d.recording_on !== false;
@@ -751,7 +753,7 @@ function deviceCard(d, mine = true) {
       <div class="main-col" style="gap:6px">
         <div class="name">${esc(d.label || d.platform)} <span class="badge ${stale ? "hot" : "good"}">${stale ? "Not seen for a while" : "Online"}</span></div>
         <div class="sub">${esc(d.os_version)} · app ${esc(d.app_version)} · seen ${esc(ago(d.last_seen_at))} · last upload ${esc(ago(d.last_upload_at))}${s.queue ? ` · ${s.queue} waiting to upload` : ""}${s.missed_calls ? ` · <span style="color:var(--red)">${s.missed_calls} call(s) without recording</span>` : ""}</div>
-        ${mine ? `<div class="row" style="gap:8px">${recSwitch(d)}</div>` : ""}
+        ${mine && canSwitch() ? `<div class="row" style="gap:8px">${recSwitch(d)}</div>` : ""}
         <div class="row" style="gap:5px">${deviceSetupList(d)}</div>
         ${d.last_error ? `<div class="tiny" style="color:var(--red)">${esc(d.last_error)}</div>` : ""}
       </div>
@@ -762,13 +764,15 @@ function viewApps() {
   const cfg = state.appConfig || {};
   const apkUrl = cfg.android_apk_url || DOWNLOADS.apk;
   const hasKey = !!(state.settings && state.settings.gemini_api_key);
+  const recorders = `
+    <div class="card">
+      <div class="card-h"><h3>Your recorders</h3><span class="spacer"></span><span class="tiny muted">${canSwitch() ? "Turn each phone / PC on or off here" : "Each phone / PC reports its setup here"}</span></div>
+      <div class="list" id="recorderList">${state.devices.map((d) => deviceCard(d)).join("") || `<div class="empty"><strong>No recorder connected yet</strong><span class="tiny">Install the Android app or the Windows recorder and log in.</span></div>`}</div>
+    </div>`;
   return `
     <div class="page-head"><div><div class="eyebrow">Record every call automatically</div><h2>Apps &amp; recorders</h2></div></div>
     ${hasKey ? "" : `<a class="notice" href="#/settings">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:500">First add your Gemini key</strong><br><span class="tiny muted">Recorders upload your calls; the AI notes are written with your own free Gemini key.</span></span><span class="btn sm">Settings</span></a>`}
-    <div class="card">
-      <div class="card-h"><h3>Your recorders</h3><span class="spacer"></span><span class="tiny muted">Turn each phone / PC on or off here</span></div>
-      <div class="list" id="recorderList">${state.devices.map((d) => deviceCard(d)).join("") || `<div class="empty"><strong>No recorder connected yet</strong><span class="tiny">Install the Android app or the Windows recorder and log in.</span></div>`}</div>
-    </div>
+    ${canSwitch() ? recorders : ""}
     <div class="apps-grid">
       <div class="card app-card">
         <div class="app-hero a1">${ico("smartphone", 26)}</div>
@@ -810,6 +814,7 @@ function viewApps() {
         </div>
       </div>
     </div>
+    ${canSwitch() ? "" : recorders}
     ${state.jobs.length ? `<div class="card"><div class="card-h"><h3>Recent recordings</h3><span class="spacer"></span><a href="#/calls">Calls ${ico("arrow", 13)}</a></div><div class="list">${state.jobs.slice(0, 15).map(jobRow).join("")}</div></div>` : ""}`;
 }
 
