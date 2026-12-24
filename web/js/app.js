@@ -10,6 +10,7 @@ import * as recorder from "./recorder.js";
 import { planSave, callRow as callLogRow } from "./ai-core.js";
 import * as billing from "./billing.js";
 import { viewWhatsApp } from "./wa.js";
+import { byName, byPhone, doublePairs } from "./match.js";
 
 const sb = db.sb;
 
@@ -239,9 +240,10 @@ async function withBusy(form, fn) {
 async function loadAll(silent = false) {
   try {
     const uid = state.user.id;
-    const [clients, calls, templates, jobs, devices, appConfig] = await Promise.all([
-      db.listClients(uid), db.listCalls(uid), db.listTemplates(uid), db.listJobs(uid), db.listDevices(uid), db.getAppConfig(),
+    const [clients, calls, templates, jobs, devices, appConfig, contacts] = await Promise.all([
+      db.listClients(uid), db.listCalls(uid), db.listTemplates(uid), db.listJobs(uid), db.listDevices(uid), db.getAppConfig(), canSwitch() ? db.listContacts() : [],
     ]);
+    state.contacts = contacts;
     state.clients = clients;
     state.calls = calls;
     state.templates = templates;
@@ -595,7 +597,45 @@ function viewClients() {
       <span class="sep"></span>
       ${chip("quality", "all", "Any lead")}${QUALITIES.map((q) => chip("quality", q, q)).join("")}
     </div>
+    ${doublesCard()}
     <div class="card" id="clientTable">${clientTable(list)}</div>`;
+}
+// ---------- one client saved twice / name <-> number (admin account) ----------
+const notDouble = () => { try { return JSON.parse(readPref("ffk_not_double") || "[]"); } catch { return []; } };
+const openPairs = () => { const no = notDouble(); return canSwitch() ? doublePairs(state.clients).filter((p) => !no.includes(`${p.keep.id}-${p.drop.id}`)) : []; };
+const joinButtons = (p) => `<button class="btn sm primary" type="button" data-action="join-clients" data-keep="${p.keep.id}" data-drop="${p.drop.id}">Join into one</button>
+  <button class="btn sm ghost" type="button" data-action="not-double" data-pair="${p.keep.id}-${p.drop.id}">Not the same</button>`;
+function doublesCard() {
+  const pairs = openPairs();
+  if (!pairs.length) return "";
+  const one = (c) => `<a href="#" data-action="open-client" data-id="${c.id}"><strong>${esc(c.client_name)}</strong></a> <span class="tiny muted">${esc(displayPhone(c.phone))}${c.visa_country ? " · " + esc(c.visa_country) : ""}</span>`;
+  return `<div class="card" id="doublesCard"><div class="card-h"><h3>Saved twice?</h3><span class="badge">${pairs.length}</span><span class="spacer"></span><span class="tiny muted">Joining keeps all notes, calls and chat</span></div>
+    <div class="card-b form">${pairs.map((p) => `<div class="row"><span style="flex:1;min-width:200px">${one(p.keep)}<br>${one(p.drop)}</span>${joinButtons(p)}</div>`).join("")}</div></div>`;
+}
+/** Under the name and number boxes: the number for this name, the name for this number, or "already saved". */
+function paintNumberHint(leaving) {
+  const f = $("#clientForm"), box = $("#numberHint");
+  if (!f || !box || !state.drawer) return;
+  const id = state.drawer.id;
+  const people = [...state.clients.filter((c) => c.id !== id && isLinkedPhone(c.phone)).map((c) => ({ name: c.client_name, phone: c.phone, id: c.id })), ...(state.contacts || [])];
+  const name = f.client_name.value.trim(), phone = f.phone.value.trim();
+  if (phone && phone !== f.dataset.autoPhone) {
+    const p = byPhone(phone, people);
+    if (p && !p.id && (!name || name === f.dataset.autoName)) { f.client_name.value = p.name; f.dataset.autoName = p.name; }
+    box.innerHTML = !p ? "" : p.id
+      ? `This number is already saved as <strong>${esc(p.name)}</strong>. Save joins both into one client. <button class="btn sm" type="button" data-action="open-client" data-id="${p.id}">Open it</button>`
+      : `In your contacts: <strong>${esc(p.name)}</strong>`;
+    return;
+  }
+  const hits = byName(name, people);
+  if (phone && !hits.some((p) => p.phone === phone)) { f.phone.value = ""; f.dataset.autoPhone = ""; } // the name was changed: the filled number no longer fits
+  if (leaving && hits.length === 1 && !f.phone.value) { f.phone.value = hits[0].phone; f.dataset.autoPhone = hits[0].phone; }
+  box.innerHTML = !hits.length ? "" : `Number for this name: ${hits.slice(0, 6).map((p) => `<button class="btn sm" type="button" data-action="use-number" data-phone="${esc(p.phone)}">${esc(p.name)} · ${esc(displayPhone(p.phone))}${p.id ? " (client)" : ""}</button>`).join(" ")}`;
+}
+async function joinClients(keepId, dropId) {
+  const m = await db.mergeClients(+keepId, +dropId);
+  await loadAll(true);
+  return m;
 }
 function filteredClients() {
   const f = state.clientFilter;
@@ -1302,6 +1342,8 @@ function renderClientDrawer() {
         <label>Client name<input name="client_name" value="${esc(c.client_name)}" required /></label>
         <label>WhatsApp number<input name="phone" value="${esc(linked ? c.phone : "")}" placeholder="03xx xxxxxxx" ${linked || !d.id ? "" : 'placeholder="Not linked — add number"'} /></label>
       </div>
+      ${canSwitch() ? `<div class="tiny" id="numberHint"></div>` : ""}
+      ${d.id ? openPairs().filter((p) => p.keep.id === d.id || p.drop.id === d.id).map((p) => { const o = p.keep.id === d.id ? p.drop : p.keep; return `<div class="row tiny"><span style="flex:1">Looks like the same client: <strong>${esc(o.client_name)}</strong> (${esc(displayPhone(o.phone))})</span>${joinButtons(p)}</div>`; }).join("") : ""}
       <div class="grid2">
         <label>Country / visa<input name="visa_country" value="${esc(c.visa_country)}" list="countryList" /></label>
         <label>Lead quality<select name="lead_quality"><option value="">—</option>${QUALITIES.map((q) => `<option ${c.lead_quality === q ? "selected" : ""}>${q}</option>`).join("")}</select></label>
@@ -1350,6 +1392,7 @@ function renderClientDrawer() {
       <button class="btn primary" type="submit" form="clientForm">${d.id ? "Save changes" : "Add client"}</button>
     </div>`;
   openDrawer(head + body);
+  if (canSwitch() && !linked) paintNumberHint(false);
 }
 
 async function loadClientCalls(phone) {
@@ -1470,6 +1513,33 @@ const FORM_HANDLERS = {
     const changedTime = !existing || existing.followup_date !== fd.followup_date || existing.followup_time !== t12;
     if (fd.followup_date && !t12) throw new Error("Please choose a follow-up time.");
     if (changedTime) Object.assign(fields, db.followupFields(fd.followup_date, t12, state.tz), { status: fd.status || "Pending" });
+
+    // the number belongs to a client that is already saved: both become one (admin account)
+    const same = canSwitch() && phone ? state.clients.find((x) => x.phone === phone && (!existing || x.id !== existing.id)) : null;
+    if (same) {
+      let undo = 0;
+      if (existing) {
+        const { phone: _number, ...rest } = fields;
+        await db.updateClient(existing.id, rest);
+        undo = await db.mergeClients(existing.id, same.id);
+        const row = await db.getClient(existing.id);
+        if (row.phone !== phone) await db.updateClient(existing.id, { phone });
+      } else {
+        const add = {};
+        const text = fields.discussion_notes.trim();
+        if (text) add.discussion_notes = [same.discussion_notes, text].map((s) => String(s || "").trim()).filter(Boolean).join("\n");
+        if (fd.followup_date) Object.assign(add, db.followupFields(fd.followup_date, t12, state.tz), { status: fields.status });
+        for (const k of ["visa_country", "lead_quality", "whatsapp_msg", "webinar_slot"]) if (fields[k] && (!same[k] || (k === "whatsapp_msg" && fd.followup_date))) add[k] = fields[k];
+        if (d.steps.length) add.chained_next_steps = d.steps;
+        if (Object.keys(add).length) await db.updateClient(same.id, add);
+      }
+      await loadAll(true);
+      closeDrawer();
+      render();
+      toast(existing ? `Joined with “${same.client_name}”: one client now` : `Already saved as “${same.client_name}”: your notes were added there`);
+      if (undo) offerUndoJoin(undo);
+      return;
+    }
 
     try {
       const row = existing ? await db.updateClient(existing.id, fields) : await db.createClient(fields);
@@ -1723,6 +1793,35 @@ const ACTIONS = {
   },
   "stop-drip": () => { state.drawer.steps = []; keepFormAndRerender(); },
   "remove-step": (el) => { state.drawer.steps.splice(+el.dataset.i, 1); keepFormAndRerender(); },
+  "use-number": (el) => {
+    const f = $("#clientForm");
+    f.phone.value = el.dataset.phone;
+    f.dataset.autoPhone = "";
+    paintNumberHint(false);
+  },
+  async "join-clients"(el) {
+    if (el.dataset.confirm !== "1") { el.dataset.confirm = "1"; el.textContent = "Tap again to join"; return; }
+    el.disabled = true;
+    let m;
+    try { m = await joinClients(el.dataset.keep, el.dataset.drop); } catch (e) { el.disabled = false; throw e; }
+    if (state.drawer) closeDrawer();
+    render();
+    toast("Joined: one client now, with all notes and calls");
+    offerUndoJoin(m);
+  },
+  async "undo-join"(el) {
+    el.disabled = true;
+    try { await db.undoMerge(+el.dataset.id); } catch (e) { el.disabled = false; throw e; }
+    $("#undoJoin")?.remove();
+    await loadAll(true);
+    render();
+    toast("Both clients are back as before");
+  },
+  "not-double": (el) => {
+    writePref("ffk_not_double", JSON.stringify([...notDouble(), el.dataset.pair].slice(-300)));
+    if (state.drawer) el.closest(".row").remove();
+    render();
+  },
   async "delete-client"(el) {
     if (el.dataset.confirm !== "1") { el.dataset.confirm = "1"; el.textContent = "Tap again to delete"; return; }
     await db.deleteClient(+el.dataset.id);
@@ -1887,6 +1986,14 @@ const ACTIONS = {
   },
 };
 
+/** For 20 seconds after a join: one button to take it back. */
+function offerUndoJoin(id) {
+  $("#undoJoin")?.remove();
+  document.body.insertAdjacentHTML("beforeend", `<div id="undoJoin" class="card" style="position:fixed;left:16px;bottom:84px;z-index:90;padding:10px"><button class="btn sm" data-action="undo-join" data-id="${+id}">Undo the join</button></div>`);
+  const box = $("#undoJoin");
+  setTimeout(() => box.remove(), 20000);
+}
+
 /** Re-render the drawer but keep what the user already typed. */
 function keepFormAndRerender() {
   const f = $("#clientForm");
@@ -1937,6 +2044,7 @@ document.addEventListener("click", async (ev) => {
 });
 
 document.addEventListener("input", debounce((ev) => {
+  if (ev.target.form && ev.target.form.id === "clientForm" && /^(client_name|phone)$/.test(ev.target.name)) paintNumberHint(false);
   if (ev.target.id === "clientSearch") {
     state.clientFilter.q = ev.target.value;
     $("#clientTable").innerHTML = clientTable(filteredClients());
@@ -1949,6 +2057,7 @@ document.addEventListener("input", debounce((ev) => {
 }, 150));
 
 document.addEventListener("change", (ev) => {
+  if (ev.target.form && ev.target.form.id === "clientForm" && /^(client_name|phone)$/.test(ev.target.name)) paintNumberHint(true);
   if (ev.target.id === "countryFilter") { state.clientFilter.country = ev.target.value; render(); }
   if (ev.target.id === "sortClients") { state.clientFilter.sort = ev.target.value; render(); }
 });

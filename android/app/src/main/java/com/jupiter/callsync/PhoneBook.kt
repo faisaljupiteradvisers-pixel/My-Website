@@ -66,6 +66,33 @@ object PhoneBook {
         ctx.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
     }
 
+    /** Only when the user switched it on in the app: contacts go to the own CRM account. Switched off = the copy there is removed. */
+    fun sendBook(ctx: Context) {
+        val on = Store.flag(ctx, "share_contacts")
+        if (!on && !Store.flag(ctx, "contacts_shared")) return
+        val items = JSONArray()
+        if (on) {
+            if (!DeviceHelper.granted(ctx, Manifest.permission.READ_CONTACTS)) return
+            val p = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+            val seen = HashSet<String>()
+            val c = ctx.contentResolver.query(p, arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER), null, null,
+                ContactsContract.CommonDataKinds.Phone._ID) ?: return
+            c.use {
+                while (it.moveToNext() && items.length() < 20000) {
+                    val phone = CallMatch.phone(it.getString(1) ?: "")
+                    val name = (it.getString(0) ?: "").trim().take(120)
+                    if (phone.isNotBlank() && name.isNotBlank() && seen.add(phone)) items.put(JSONObject().put("name", name).put("phone", phone))
+                }
+            }
+        }
+        val mark = "$on" + items.toString().hashCode()
+        if (mark == Store.str(ctx, "book_sent")) return
+        Cloud.sendContactBook(ctx, items)
+        Store.setStr(ctx, "book_sent", mark)
+        Store.setFlag(ctx, "contacts_shared", on)
+        Store.log(ctx, if (on) "${items.length()} contacts available in the CRM" else "Contacts removed from the CRM")
+    }
+
     /** The calls of the last 2 days with CRM clients. Read again each time: a number may become a client after the call. */
     fun sendCalls(ctx: Context) {
         if (!DeviceHelper.granted(ctx, Manifest.permission.READ_CALL_LOG)) return

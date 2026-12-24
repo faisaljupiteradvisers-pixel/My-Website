@@ -202,6 +202,7 @@ class CallSyncService : Service() {
                 Store.setLong(this, "contacts_told", System.currentTimeMillis())
                 alert("$waiting contact(s) waiting to be saved", "Tap, then press \"Allow\" next to \"Save clients as contacts\".", setup = true)
             }
+            if (full || Store.flag(this, "book_now")) { Store.setFlag(this, "book_now", false); PhoneBook.sendBook(this) }
             if (full || callsChanged) { PhoneBook.sendCalls(this); callsChanged = false }
         } catch (e: Exception) { android.util.Log.w("FollowFK", "phoneBook: $e") }
     }

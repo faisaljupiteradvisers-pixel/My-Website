@@ -225,6 +225,10 @@ class MainActivity : AppCompatActivity() {
         act.addView(switch("Ask when a call ends: Save to CRM or Personal (off = upload every call)", Store.askMode(this)) { Store.setAskMode(this, it) })
         act.addView(switch("Delete a call recording from this phone when its CRM notes are ready", Store.deleteAfterNotes(this)) { Store.setDeleteAfterNotes(this, it) })
         act.addView(switch("Follow-up reminders on this phone (with WhatsApp / Call buttons)", Store.remindersOn(this)) { Store.setRemindersOn(this, it); Reminders.syncAsync(this) })
+        if (Store.userId(this).isNotBlank() && Store.str(this, "agent_uid") == Store.userId(this))
+            act.addView(switch("Use my phone contacts in my CRM: all names and numbers are copied to my CRM account, so a name finds its number. Off = the copy is removed", Store.flag(this, "share_contacts")) {
+                Store.setFlag(this, "share_contacts", it); Store.setFlag(this, "book_now"); CallSyncService.start(this, CallSyncService.ACTION_SCAN)
+            })
         act.addView(button("Test reminder (in 1 minute)", Color.WHITE, ink) { Reminders.test(this); toast("Lock the phone now: a test reminder comes in 1 minute.") })
         act.addView(gap(8))
         act.addView(switch(if (Build.VERSION.SDK_INT <= 28) "Record calls with the microphone" else "If the phone has no call recorder, record with the microphone (your voice / speaker only)", Store.micFallback(this)) { Store.setMicFallback(this, it) })

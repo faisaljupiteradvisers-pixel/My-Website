@@ -260,6 +260,12 @@ object Cloud {
         if (r.code !in 200..299) throw HttpError(r.code, errText(r))
     }
 
+    /** Names and numbers of this phone, for the name <-> number lookup in the CRM. An empty list removes the copy. */
+    fun sendContactBook(ctx: Context, items: JSONArray) {
+        val r = authed(ctx, "POST", "/rest/v1/rpc/set_contact_book", JSONObject().put("items", items).toString().toByteArray())
+        if (r.code !in 200..299) throw HttpError(r.code, errText(r))
+    }
+
     /** The numbers of all CRM clients of this account. */
     fun clientPhones(ctx: Context): Set<String> {
         val out = HashSet<String>()

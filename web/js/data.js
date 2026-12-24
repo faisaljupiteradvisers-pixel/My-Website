@@ -54,6 +54,22 @@ export async function deleteClient(id) {
   check(await sb.from("clients").delete().eq("id", id));
 }
 
+// ---------- name <-> number and double clients (admin account) ----------
+export async function listContacts() {
+  const rows = [];
+  try {
+    for (let from = 0; ; from += 1000) {
+      const batch = check(await sb.from("contact_book").select("name,phone").order("phone").range(from, from + 999));
+      rows.push(...batch);
+      if (batch.length < 1000) break;
+    }
+  } catch (_) { /* the CRM works without it */ }
+  return rows;
+}
+export async function mergeClients(keepId, dropId) { return check(await sb.rpc("merge_clients", { keep_id: keepId, drop_id: dropId })); }
+export async function undoMerge(id) { check(await sb.rpc("undo_merge_clients", { merge_id: id })); }
+export async function getClient(id) { return check(await sb.from("clients").select(CLIENT_COLS).eq("id", id).single()); }
+
 /** Builds the follow-up fields in the exact format the reminder engine reads. */
 export function followupFields(dateStr, time12, tz) {
   if (!dateStr || !time12) {
