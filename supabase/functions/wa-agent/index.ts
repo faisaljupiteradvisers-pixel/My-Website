@@ -608,9 +608,15 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
     const isNew = !c && !u.client_id && !!String(u.create?.name || "").trim();
     if (!c && !isNew) { out.push("Ek client list mein nahi mila, us par kuch nahi kiya."); continue; }
     if (c && u.delete === true) {
+      // the call notes go with the client (database rule): they are kept in the change, so undo brings everything back
+      const [lg, ms] = await Promise.all([
+        db.from("call_logs").select("*").eq("owner_id", uid).eq("client_phone", c.phone).limit(500),
+        db.from("wa_messages").select("id").eq("owner_id", uid).eq("client_id", c.id).order("id", { ascending: false }).limit(1000),
+      ]);
+      if (lg.error || ms.error) { out.push(`${c.client_name}: delete nahi kiya, us ka record parha nahi ja saka`); continue; }
       const r = await db.from("clients").delete().eq("id", c.id).eq("owner_id", uid).select("*").single();
       if (r.error) { out.push(`${c.client_name}: delete nahi hua (${r.error.message})`); continue; }
-      changes.push({ type: "deleted", name: c.client_name, row: r.data });
+      changes.push({ type: "deleted", name: c.client_name, row: r.data, logs: lg.data, messages: (ms.data ?? []).map((m) => m.id) });
       await db.from("wa_messages").update({ status: "cancelled", error: "Client was deleted", updated_at: new Date().toISOString() }).in("id", waiting.filter((m) => m.client_id === c!.id).map((m) => m.id)).in("status", ["draft", "scheduled"]);
       out.push(`🗑 *${c.client_name}* delete kar diya`);
       continue;
@@ -785,7 +791,10 @@ async function undoLast(s: S) {
       out.push(`${x.name}: message ja chuka hai, wapas nahi ho sakta. WhatsApp mein "Delete for everyone" karein`);
     } else if (x.type === "deleted") {
       const r = await db.from("clients").insert(x.row);
-      out.push(r.error ? `${x.name}: wapas nahi aa saka (${r.error.message})` : `${x.name}: wapas aa gaya`);
+      let lost = "";
+      if (!r.error && x.logs?.length) { const l = await db.from("call_logs").insert(x.logs); if (l.error) lost = `, lekin call notes wapas nahi aaye (${l.error.message})`; }
+      if (!r.error && x.messages?.length) await db.from("wa_messages").update({ client_id: x.row.id }).in("id", x.messages).eq("owner_id", uid).is("client_id", null);
+      out.push(r.error ? `${x.name}: wapas nahi aa saka (${r.error.message})` : `${x.name}: wapas aa gaya${lost}`);
     } else if (x.type === "message") {
       const q = x.before
         ? await db.from("wa_messages").update({ ...x.before, send_at: null, updated_at: new Date().toISOString() }).eq("id", x.id).eq("owner_id", uid).in("status", ["draft", "scheduled", "skipped"]).select("id")

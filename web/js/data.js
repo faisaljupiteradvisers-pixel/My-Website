@@ -156,6 +156,10 @@ export async function listDevices(uid) {
   try { return check(await sb.from("devices").select("*").eq("user_id", uid).order("last_seen_at", { ascending: false })); }
   catch (_) { return []; }
 }
+export async function setRecording(uid, deviceId, on) {
+  const rows = check(await sb.from("devices").update({ recording_on: on }).eq("user_id", uid).eq("device_id", deviceId).select("device_id"));
+  if (!rows || !rows.length) throw new Error("This recorder is not in your list any more.");
+}
 export async function deleteDevice(uid, deviceId) {
   check(await sb.from("devices").delete().eq("user_id", uid).eq("device_id", deviceId));
 }

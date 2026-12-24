@@ -53,6 +53,13 @@ object Store {
     var autoSyncDefault = true
     fun autoSync(ctx: Context) = sp(ctx).getBoolean("auto_sync", autoSyncDefault)
     fun setAutoSync(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("auto_sync", on).apply()
+    /** Recording on / off. Calls made while it was off are never picked up later. byUser = switched in the app: the CRM is told. */
+    fun switchRecording(ctx: Context, on: Boolean, byUser: Boolean) {
+        val e = sp(ctx).edit()
+        if (on && !autoSync(ctx)) e.putLong("on_since", System.currentTimeMillis())
+        if (byUser) e.putBoolean("switch_push", true)
+        e.putBoolean("auto_sync", on).apply()
+    }
 
     /** Own mic recording during calls (needed when the phone has no call recorder). */
     fun micFallback(ctx: Context) = sp(ctx).getBoolean("mic_fallback", android.os.Build.VERSION.SDK_INT <= 28)

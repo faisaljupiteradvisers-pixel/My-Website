@@ -278,7 +278,7 @@ async function livePoll() {
     const uid = state.user.id;
     const since = new Date(Date.now() - 3 * 3600e3).toISOString();
     const [devs, jobs] = await Promise.all([
-      db.sb.from("devices").select("device_id,platform,label,setup,last_seen_at").eq("user_id", uid),
+      db.sb.from("devices").select("device_id,platform,label,setup,last_seen_at,recording_on").eq("user_id", uid),
       db.sb.from("call_jobs").select("id,status,name_hint,call_log_id,source,duration_sec").eq("owner_id", uid).gte("created_at", since).order("id", { ascending: false }).limit(10),
     ]);
     const lines = [];
@@ -303,6 +303,15 @@ async function livePoll() {
       live.jobs.set(j.id, j.status);
     }
     paintRecStatus(devs.data || []);
+    // the switch on the Apps page shows at once when a recorder has followed it
+    let moved = false;
+    for (const d of devs.data || []) {
+      const old = state.devices.find((x) => x.device_id === d.device_id);
+      if (!old) continue;
+      if (old.recording_on !== d.recording_on || !!(old.setup || {}).paused !== !!(d.setup || {}).paused) moved = true;
+      Object.assign(old, d);
+    }
+    if (moved && $("#recorderList")) $("#recorderList").innerHTML = state.devices.map((d) => deviceCard(d)).join("");
     const el = $("#liveStrip");
     el.innerHTML = lines.map((x) => `<div class="ls-row">${x}</div>`).join("");
     el.hidden = !lines.length;
@@ -331,10 +340,11 @@ function paintRecStatus(devs) {
     const age = (now - new Date(d.last_seen_at).getTime()) / 60000;
     const l = (d.setup || {}).live || {};
     const recording = l.state === "recording" && l.at && now - new Date(l.at).getTime() < 3 * 3600e3;
-    const on = recording || age < (kind === "PC" ? 20 : 45);
+    const byUser = !recording && (d.recording_on === false || (d.setup || {}).paused === true);
+    const on = !byUser && (recording || age < (kind === "PC" ? 20 : 45));
     const st = recording ? "rec" : on ? "on" : "off";
     const word = recording ? "Recording" : on ? "on" : "off";
-    const tip = recording ? `${kind} recorder is recording a call now` : on ? `${kind} recorder is working · checked ${ago(d.last_seen_at)}`
+    const tip = byUser ? `${kind} recorder is switched off. Click to turn it on.` : recording ? `${kind} recorder is recording a call now` : on ? `${kind} recorder is working · checked ${ago(d.last_seen_at)}`
       : `${kind} recorder has not reported since ${ago(d.last_seen_at)}: open it, or check the internet`;
     return `<span class="rs ${st}" title="${esc(tip)}"><i></i><span class="rs-k">${kind}</span><span class="rs-w"> ${recording ? word : "recorder " + word}</span></span>`;
   });
@@ -723,7 +733,16 @@ function deviceSetupList(d) {
   ];
   return items.map(([k, ok]) => `<span class="badge ${ok ? "good" : "hot"}">${esc(k)}</span>`).join(" ");
 }
-function deviceCard(d) {
+/** On/off button of one recorder. Older recorder versions do not know it yet. */
+function recSwitch(d) {
+  const s = d.setup || {}, on = d.recording_on !== false;
+  if (!s.switch) return `<button class="btn sm" disabled title="This recorder needs the newest version first">On / Off: update needed</button>`;
+  const waiting = !!s.paused === on; // the recorder has not followed yet
+  const away = Date.now() - new Date(d.last_seen_at).getTime() > (d.platform === "android" ? 45 : 20) * 60000;
+  return `<button class="btn sm ${on ? "" : "primary"}" data-action="rec-switch" data-id="${esc(d.device_id)}" data-on="${on ? 0 : 1}">${on ? "Turn recording off" : "Turn recording on"}</button>
+    <span class="badge ${on ? "good" : "hot"}">${waiting ? (away ? `Will turn ${on ? "on" : "off"} when it is online` : `Turning ${on ? "on" : "off"}…`) : `Recording is ${on ? "on" : "off"}`}</span>`;
+}
+function deviceCard(d, mine = true) {
   const stale = Date.now() - new Date(d.last_seen_at).getTime() > 36 * 3600000;
   const s = d.setup || {};
   return `
@@ -732,6 +751,7 @@ function deviceCard(d) {
       <div class="main-col" style="gap:6px">
         <div class="name">${esc(d.label || d.platform)} <span class="badge ${stale ? "hot" : "good"}">${stale ? "Not seen for a while" : "Online"}</span></div>
         <div class="sub">${esc(d.os_version)} · app ${esc(d.app_version)} · seen ${esc(ago(d.last_seen_at))} · last upload ${esc(ago(d.last_upload_at))}${s.queue ? ` · ${s.queue} waiting to upload` : ""}${s.missed_calls ? ` · <span style="color:var(--red)">${s.missed_calls} call(s) without recording</span>` : ""}</div>
+        ${mine ? `<div class="row" style="gap:8px">${recSwitch(d)}</div>` : ""}
         <div class="row" style="gap:5px">${deviceSetupList(d)}</div>
         ${d.last_error ? `<div class="tiny" style="color:var(--red)">${esc(d.last_error)}</div>` : ""}
       </div>
@@ -745,6 +765,10 @@ function viewApps() {
   return `
     <div class="page-head"><div><div class="eyebrow">Record every call automatically</div><h2>Apps &amp; recorders</h2></div></div>
     ${hasKey ? "" : `<a class="notice" href="#/settings">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:500">First add your Gemini key</strong><br><span class="tiny muted">Recorders upload your calls; the AI notes are written with your own free Gemini key.</span></span><span class="btn sm">Settings</span></a>`}
+    <div class="card">
+      <div class="card-h"><h3>Your recorders</h3><span class="spacer"></span><span class="tiny muted">Turn each phone / PC on or off here</span></div>
+      <div class="list" id="recorderList">${state.devices.map((d) => deviceCard(d)).join("") || `<div class="empty"><strong>No recorder connected yet</strong><span class="tiny">Install the Android app or the Windows recorder and log in.</span></div>`}</div>
+    </div>
     <div class="apps-grid">
       <div class="card app-card">
         <div class="app-hero a1">${ico("smartphone", 26)}</div>
@@ -785,10 +809,6 @@ function viewApps() {
           <p class="tiny muted" style="margin:0">No install possible? Use the <strong>Record</strong> button at the top of this website for any call on this computer.</p>
         </div>
       </div>
-    </div>
-    <div class="card">
-      <div class="card-h"><h3>Your recorders</h3><span class="spacer"></span><span class="tiny muted">Each phone / PC reports its setup here</span></div>
-      <div class="list">${state.devices.map(deviceCard).join("") || `<div class="empty"><strong>No recorder connected yet</strong><span class="tiny">Install the Android app or the Windows recorder and log in.</span></div>`}</div>
     </div>
     ${state.jobs.length ? `<div class="card"><div class="card-h"><h3>Recent recordings</h3><span class="spacer"></span><a href="#/calls">Calls ${ico("arrow", 13)}</a></div><div class="list">${state.jobs.slice(0, 15).map(jobRow).join("")}</div></div>` : ""}`;
 }
@@ -994,7 +1014,7 @@ async function loadAdmin() {
   db.adminListDevices().then((devs) => {
     const el = $("#adminDevices");
     if (!el) return;
-    el.innerHTML = devs.length ? `<div class="list">${devs.map((d) => deviceCard(d).replace(/<button[^>]*data-action="delete-device"[\s\S]*?<\/button>/, `<span class="tiny muted">${esc(d.email)}</span>`)).join("")}</div>` : `<div class="empty">No recorder has connected yet.</div>`;
+    el.innerHTML = devs.length ? `<div class="list">${devs.map((d) => deviceCard(d, false).replace(/<button[^>]*data-action="delete-device"[\s\S]*?<\/button>/, `<span class="tiny muted">${esc(d.email)}</span>`)).join("")}</div>` : `<div class="empty">No recorder has connected yet.</div>`;
   }).catch((e) => { const el = $("#adminDevices"); if (el) el.innerHTML = `<div class="empty">Could not load: ${esc(e.message)}</div>`; });
   try {
     const users = await db.adminListUsers();
@@ -1801,6 +1821,15 @@ const ACTIONS = {
     await db.retryJob(+el.dataset.id);
     state.jobs = await db.listJobs(state.user.id);
     toast("Queued again — notes in a minute or two");
+    render();
+  },
+  async "rec-switch"(el) {
+    const on = el.dataset.on === "1", d = state.devices.find((x) => x.device_id === el.dataset.id);
+    el.disabled = true;
+    try { await db.setRecording(state.user.id, el.dataset.id, on); }
+    catch (e) { el.disabled = false; throw e; }
+    if (d) d.recording_on = on;
+    toast(on ? "Recording will turn on in a moment" : "Recording will turn off in a moment");
     render();
   },
   async "delete-device"(el) {

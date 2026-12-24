@@ -226,6 +226,16 @@ object Cloud {
         return a
     }
 
+    /** The on/off switch of this phone in the CRM; null = no answer, or this phone is not in the list yet. */
+    fun recordingSwitch(ctx: Context, setTo: Boolean? = null): Boolean? {
+        val path = "/rest/v1/devices?user_id=eq.${Store.userId(ctx)}&device_id=eq.${URLEncoder.encode(Store.deviceId(ctx), "UTF-8")}&select=recording_on"
+        val r = if (setTo == null) authed(ctx, "GET", path)
+            else authed(ctx, "PATCH", path, JSONObject().put("recording_on", setTo).toString().toByteArray(), extra = mapOf("Prefer" to "return=representation"))
+        if (r.code !in 200..299) return null
+        val a = JSONArray(r.body)
+        return if (a.length() == 0) null else a.getJSONObject(0).optBoolean("recording_on", true)
+    }
+
     // ---------------- WhatsApp agent (admin account only) ----------------
     fun isAdmin(ctx: Context): Boolean {
         val r = authed(ctx, "GET", "/rest/v1/profiles?id=eq.${Store.userId(ctx)}&select=role")

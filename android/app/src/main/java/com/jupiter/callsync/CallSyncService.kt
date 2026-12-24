@@ -72,7 +72,7 @@ class CallSyncService : Service() {
             serviceOff -> "FollowFK has been paused by the admin" to false
             manualRecording -> "Recording in progress" to true
             DeviceHelper.missingPermissions(ctx).isNotEmpty() -> "Setup is not complete: tap to finish" to false
-            !Store.autoSync(ctx) -> "Auto upload is off: tap to turn it on" to false
+            !Store.autoSync(ctx) -> "Recording is off: tap to turn it on" to false
             Store.queue(ctx).isNotEmpty() -> "Recorder on · ${Store.queue(ctx).size} recording(s) waiting to upload" to true
             Store.askMode(ctx) && Store.pending(ctx).isNotEmpty() -> "${Store.pending(ctx).size} call(s) waiting: choose Save to CRM or Personal" to true
             Store.askMode(ctx) -> "Recorder on · asks when a call ends: Save or Personal" to true
@@ -152,24 +152,43 @@ class CallSyncService : Service() {
             Reminders.sync(this) // first: a slow upload must never delay a reminder
             if (heartbeat) checkConfig()
             if (serviceOff) { status("FollowFK is paused by the admin"); return@withLock }
+            val switched = syncSwitch()
             if (Store.autoSync(this)) Recordings.scan(this)
             val sent = Recordings.flush(this)
             Recordings.deleteFinished(this)
             val left = Store.queue(this).size
             status(when {
                 left > 0 -> "$left recording(s) waiting to upload (will send when online)"
+                !Store.autoSync(this) -> "Recording is off. Turn it on in the CRM (Apps page) or in this app."
                 sent > 0 -> "$sent recording(s) uploaded"
                 Store.askMode(this) -> "Ready for calls. When a call ends you choose: Save to CRM or Personal."
                 else -> "Ready: every call recording goes to your CRM"
             })
             phoneBook(heartbeat)
-            if (heartbeat || sent > 0) beat()
+            if (heartbeat || sent > 0 || switched) beat()
             askPending()
         } catch (_: Exception) {
         } finally {
             if (wl.isHeld) try { wl.release() } catch (_: Exception) {}
             sendBroadcast(Intent(BROADCAST).setPackage(packageName))
         }
+    }
+
+    /** The switch in the app and the one in the CRM are the same switch: the last change wins. Returns true after a change. */
+    private fun syncSwitch(): Boolean {
+        try {
+            val on = Store.autoSync(this)
+            if (Store.flag(this, "switch_push") || !Store.flag(this, "switch_seen")) {
+                if (Cloud.recordingSwitch(this, on) == null || Store.autoSync(this) != on) return false
+                Store.setFlag(this, "switch_push", false); Store.setFlag(this, "switch_seen")
+                return true
+            }
+            val want = Cloud.recordingSwitch(this) ?: return false
+            if (want == on || Store.flag(this, "switch_push")) return false
+            Store.switchRecording(this, want, byUser = false)
+            Store.log(this, if (want) "Recording switched on in the CRM" else "Recording switched off in the CRM")
+            return true
+        } catch (e: Exception) { android.util.Log.w("FollowFK", "switch: $e"); return false }
     }
 
     /** Contacts and call list for the WhatsApp agent. A problem here never stops the recordings. */
@@ -220,6 +239,7 @@ class CallSyncService : Service() {
             .put("folders", DeviceHelper.recordingFolders().size)
             .put("reminders", Reminders.report(this))
             .put("contacts", PhoneBook.canSave(this))
+            .put("switch", true).put("paused", !Store.autoSync(this))
         try {
             Cloud.heartbeat(this, JSONObject()
                 .put("device_id", Store.deviceId(this)).put("platform", "android")

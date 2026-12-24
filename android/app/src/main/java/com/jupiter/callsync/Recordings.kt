@@ -32,7 +32,7 @@ object Recordings {
     /** Looks for new recordings in the phone's call recorder folders (and MediaStore). Returns how many were queued. */
     fun scan(ctx: Context): Int {
         if (!Store.loggedIn(ctx)) return 0
-        val from = Store.scanFrom(ctx)
+        val from = maxOf(Store.scanFrom(ctx), Store.long(ctx, "on_since"))
         val now = System.currentTimeMillis()
         var added = 0
 

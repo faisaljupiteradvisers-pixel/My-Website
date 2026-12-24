@@ -34,7 +34,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.6"
+VERSION = "1.2.7"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -189,6 +189,16 @@ class Cloud:
                      headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
         if not r.ok:
             raise Cloud.Error(r.status_code, "Queue failed: " + self._err(r))
+
+    def recording_switch(self, set_to: bool | None = None) -> bool | None:
+        """The on/off switch of this PC in the CRM. None = no answer, or this PC is not in the list yet."""
+        path = f"/rest/v1/devices?user_id=eq.{load_state().get('user_id')}&device_id=eq.{device_id()}&select=recording_on"
+        if set_to is None:
+            r = self.req("GET", path, timeout=20)
+        else:
+            r = self.req("PATCH", path, json={"recording_on": set_to}, headers={"Prefer": "return=representation"}, timeout=20)
+        rows = r.json() if r.ok else []
+        return rows[0].get("recording_on") is not False if rows else None
 
     def heartbeat(self, setup: dict, last_upload: float | None, last_error: str):
         iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
@@ -695,7 +705,9 @@ class Engine:
                         self._finish()
                     self._set("FollowFK is paused by the admin"); time.sleep(5); continue
                 if st.get("paused"):
-                    self._set("Auto recording is paused"); time.sleep(2); continue
+                    if self.rec.active and not self.manual:
+                        self._finish()
+                    self._set("Recording is off (switched off here or in the CRM)"); time.sleep(2); continue
                 if self.manual:
                     time.sleep(1); continue
                 src = call_app_using_mic(st.get("browsers", True))
@@ -746,6 +758,8 @@ class Engine:
         last_beat = 0.0
         while not self._stop.is_set():
             try:
+                if cloud.logged_in():
+                    self._sync_switch()
                 if cloud.logged_in() and self.service_on:
                     for meta_f in self.pending():
                         self._upload_one(meta_f)
@@ -756,6 +770,25 @@ class Engine:
             self.ui_update()
             self._wake.wait(20)
             self._wake.clear()
+
+    def _sync_switch(self):
+        """The switch in this window and the one in the CRM are the same switch: the last change wins."""
+        try:
+            st = load_state()
+            paused = bool(st.get("paused"))
+            if st.get("switch_push") or not st.get("switch_seen"):   # changed here, or the first run of this version
+                if cloud.recording_switch(not paused) is not None and bool(load_state().get("paused")) == paused:
+                    save_state(switch_push=False, switch_seen=True)
+                    self._beat(quick=True)
+                return
+            on = cloud.recording_switch()
+            if on is None or on != paused or load_state().get("switch_push"):
+                return
+            save_state(paused=not on)
+            log("Recording switched " + ("on" if on else "off") + " in the CRM")
+            self._beat(quick=True)
+        except Exception as e:
+            log("switch: " + repr(e))
 
     def _upload_one(self, meta_f: Path):
         meta = json.loads(meta_f.read_text(encoding="utf-8"))
@@ -808,7 +841,7 @@ class Engine:
             has_mic, has_loop = self._dev
             cloud.heartbeat({"mic": has_mic, "loopback": has_loop, "autostart": autostart_enabled(),
                              "queue": len(self.pending()), "browsers": load_state().get("browsers", True),
-                             "paused": bool(load_state().get("paused")), "live": self.live},
+                             "paused": bool(load_state().get("paused")), "switch": True, "live": self.live},
                             load_state().get("last_upload"), self.last_error)
         except Exception as e:
             log("heartbeat: " + repr(e))
@@ -1101,7 +1134,7 @@ class App:
         self.v_pause = tk.BooleanVar(value=not load_state().get("paused", False))
         self.v_browser = tk.BooleanVar(value=load_state().get("browsers", True))
         for text, var, fn in (
-            ("Record calls automatically", self.v_pause, lambda: save_state(paused=not self.v_pause.get())),
+            ("Record calls automatically (same switch as in the CRM)", self.v_pause, self.set_recording),
             ("Also record browser calls (WhatsApp Web, Meet)", self.v_browser, lambda: save_state(browsers=self.v_browser.get())),
             ("Start with Windows", self.v_auto, lambda: set_autostart(self.v_auto.get())),
         ):
@@ -1114,6 +1147,10 @@ class App:
         self.label(f, "Closing this window keeps the recorder running in the background. Open it again from the Start menu.", 8, self.MUTED).pack(pady=(14, 0))
         self.refresh()
 
+    def set_recording(self):
+        save_state(paused=not self.v_pause.get(), switch_push=True)
+        self.engine._wake.set()
+
     def logout(self):
         cloud.sign_out()
         set_autostart(False)
@@ -1125,6 +1162,8 @@ class App:
                 self.render()
             return
         e = self.engine
+        if self.v_pause.get() == bool(load_state().get("paused")):   # switched in the CRM
+            self.v_pause.set(not self.v_pause.get())
         q = len(e.pending())
         if e.rec.active:
             secs = int(time.time() - e.rec.started)

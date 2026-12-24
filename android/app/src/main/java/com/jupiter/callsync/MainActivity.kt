@@ -221,7 +221,7 @@ class MainActivity : AppCompatActivity() {
             if (intent.getBooleanExtra(EXTRA_SETUP, false)) finish() else openCrm()
         })
         act.addView(gap(10))
-        act.addView(switch("Upload calls automatically", Store.autoSync(this)) { Store.setAutoSync(this, it) })
+        act.addView(switch("Record calls (same switch as in the CRM)", Store.autoSync(this)) { Store.switchRecording(this, it, byUser = true); CallSyncService.start(this, CallSyncService.ACTION_SCAN) })
         act.addView(switch("Ask when a call ends: Save to CRM or Personal (off = upload every call)", Store.askMode(this)) { Store.setAskMode(this, it) })
         act.addView(switch("Delete a call recording from this phone when its CRM notes are ready", Store.deleteAfterNotes(this)) { Store.setDeleteAfterNotes(this, it) })
         act.addView(switch("Follow-up reminders on this phone (with WhatsApp / Call buttons)", Store.remindersOn(this)) { Store.setRemindersOn(this, it); Reminders.syncAsync(this) })
