@@ -271,24 +271,29 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts, temperatur
 
 /**
  * For a person who waits for the answer (WhatsApp agent): the chosen model starts; if it fails or has not answered
- * after 10 seconds, the light model works on it too and the first good answer wins. Repeated until the deadline.
+ * after 25 seconds, the light model works on it too and the first good answer wins. Repeated until the deadline.
+ * The chosen model may think longer ("medium"): orders with several parts were only half understood with "low".
  */
 async function runGeminiFast({ key, model, temperature, deadline, parts }) {
   const main = model || DEFAULT_MODEL;
   const dead = new Set(); // models this key cannot use now (unknown model, limit used up)
   let lastErr = aiError("net", "Gemini took too long to answer.");
+  let level = "medium";
   const ask = async (m) => {
+    const used = m === FALLBACK_MODEL ? "low" : level;
     const generationConfig = { responseMimeType: "application/json", temperature, maxOutputTokens: 32768 };
-    if (/^gemini-3/.test(m)) generationConfig.thinkingConfig = { thinkingLevel: "low" };
+    if (/^gemini-3/.test(m)) generationConfig.thinkingConfig = { thinkingLevel: used };
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({ contents: [{ parts }], generationConfig }),
-        signal: AbortSignal.timeout(Math.max(1000, Math.min(35000, deadline - Date.now()))),
+        signal: AbortSignal.timeout(Math.max(1000, Math.min(45000, deadline - Date.now()))),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
         const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
+        // a model that does not know this thinking level is asked again with "low", not given up
+        if (r.status === 400 && used !== "low" && /think/i.test(msg)) { level = "low"; return await ask(m); }
         if ([400, 401, 403, 404, 429].includes(r.status)) dead.add(m);
         throw r.status === 429 ? aiError("quota", "Your Gemini key's limit is used up for now.")
           : r.status < 500 ? aiError("key", "Gemini did not accept the request: " + msg)
@@ -312,7 +317,7 @@ async function runGeminiFast({ key, model, temperature, deadline, parts }) {
     const tries = [first];
     if (models[1]) {
       let timer;
-      const quick = await Promise.race([first.catch(() => null), new Promise((res) => { timer = setTimeout(() => res(null), 10000); })]);
+      const quick = await Promise.race([first.catch(() => null), new Promise((res) => { timer = setTimeout(() => res(null), 25000); })]);
       clearTimeout(timer);
       if (quick) return quick;
       tries.push(ask(models[1]));

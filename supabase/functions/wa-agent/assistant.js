@@ -16,7 +16,7 @@ export function isSelfChat(d, ownerJid) {
   return [key.remoteJid, key.remoteJidAlt].some((j) => /@(s\.whatsapp\.net|c\.us)$/.test(String(j || "")) && digits(j) === own);
 }
 
-export function assistantPrompt({ now, calendar, clients, calls, processing, chats, history, slots, text, voice, drafts = [], settings = null, pending = "", details = "", memory = [], tasks = [], templates = [], canLook = true, scheduled = false, counts = "", followups = "" }) {
+export function assistantPrompt({ now, calendar, clients, calls, processing, chats, history, slots, text, voice, drafts = [], settings = null, pending = "", details = "", memory = [], tasks = [], templates = [], initial = [], canLook = true, scheduled = false, counts = "", followups = "" }) {
   return `You are the personal AI agent of a visa consultant: his CRM, his calls, his WhatsApp chats with clients and his follow-up agent are in your hands. ${scheduled ? "This is a SCHEDULED JOB he set up earlier: look up what it needs and write the report; you cannot change anything now." : `He sends you a WhatsApp ${voice ? "VOICE NOTE (attached audio)" : "message"}, mostly in Roman Urdu / Urdu / Punjabi / English mix. Understand what he really wants, look things up as often as needed, then do it or answer it like an excellent human assistant.`}
 
 NOW: ${now}
@@ -49,6 +49,9 @@ ${tasks.map((t) => `${t.id} | ${t.kind} | ${t.when} | ${t.repeat || "once"} | ${
 HIS OWN STANDARD MESSAGES (number | text):
 ${templates.map((t, i) => `${i + 1} | ${String(t).replace(/\s+/g, " ").slice(0, 200)}`).join("\n") || "(none: the follow-up agent writes each message itself)"}
 
+HIS INITIAL MESSAGES FOR NEW LEADS (country | text):
+${initial.map((x) => `${x.country} | ${String(x.text).replace(/\s+/g, " ").slice(0, 1000)}`).join("\n") || "(none saved yet)"}
+
 EARLIER IN THIS CHAT (oldest first):
 ${history.map((h) => `HE: ${h.body}\n${h.status === "answered" ? "YOU (old answer, its facts and numbers may be wrong)" : "YOU"}: ${String(h.reply).slice(0, 900)}`).join("\n") || "(none)"}
 
@@ -72,6 +75,7 @@ Answer JSON only:
    "clear_webinar": false,
    "followup_done": false,
    "message": {"text": "...", "send": "now | at | followup | ask", "at": {"date": "YYYY-MM-DD", "time": "h:mm AM/PM"}, "replace": null},
+   "initial": "", "save_contact": false,
    "waiting_message": "", "waiting_id": null,
    "delete": false
  }],
@@ -84,6 +88,7 @@ Answer JSON only:
  "agent": "",
  "lookup": [{"tool": "...", "...": "..."}],
  "ask": "",
+ "cannot": "",
  "answer": ""
 }
 RULES
@@ -105,14 +110,21 @@ RULES
 - delete: true only if he clearly says to delete the client from the CRM.
 - Bulk orders ("kal ke saare follow-ups parson kar do"): one update per matching client, at most 40.
 - settings: null, or only the values he wants changed: {"enabled": true/false, "mode": "manual|draft|auto" (manual = no message unless he orders it, draft = messages for due follow-ups are written for his approval, auto = sent without asking), "daily_cap": 8, "start_hour": 10, "end_hour": 19, "min_gap_min": 8, "max_gap_min": 35, "work_days": "1,2,3,4,5,6" (0 = Sunday), "agent_enabled": true/false (reading client replies), "style_notes": "tone / samples for AI-written messages", "signoff": "", "remove_message": number of a standard message, "add_message": "a new text for his own standard follow-up messages; {name} and {country} are placeholders"}. With settings only, intent is "update" and updates is [].
-- confirm / cancel: only as his answer to YOU JUST ASKED HIM TO CONFIRM THIS. If he changes something instead, send the full corrected updates with intent "update".
+- One order often has several parts ("bhej do aur done bhi kar do aur hafte baad follow-up rakho"). Carry out EVERY part. Before you answer, go through his words once more and check that each part is in the JSON.
+- Only a message to a client waits for his "haan"; the system asks for it. Everything else he orders (save, change, delete, follow-up, notes, reminders, settings) is done at once: never ask "kar dun?" for it. Ask only when you do not know which client or what he means.
+- confirm / cancel: only as his answer to YOU JUST ASKED HIM TO CONFIRM THIS. If he says yes AND orders something more ("haan bhej do aur done bhi kar do"), use intent "confirm" and put ONLY the additional orders in updates / tasks / remember; never repeat what was already asked. If he changes the text, time or clients instead, send the full corrected updates with intent "update".
+- He often sends a bare phone number first and says the name in the next message (or the other way round). That number belongs to this client: put it in create.phone, or in "phone" when the client was just created without a number.
+- initial: the country whose INITIAL MESSAGE this client gets ("isko Austria ka initial message kar do / drop kar do"). Fill only the country; the system puts in the saved text word for word, so leave "message" null (or only {"send": "at", "at": {...}} when he names a time). Fill it also when no message is saved for that country: the system then tells him. To store or change an initial message he writes: "Austria ka initial message: <the text>".
+- save_contact: true when he says to save the client / the number ("save bhi kar do", "WhatsApp mein save karo"). His phone app saves it with name, country and the date of today; put the plain name in create.name (or the client_id) and the country in create.country / "country". A typical order is one pasted number and then: "isko Austria ka initial message kar do aur Salman ke naam se save kar do" = create + initial + save_contact.
+- "kal isi time" = tomorrow at the time of NOW. Always take the year from the CALENDAR.
+- cannot: every part of the order that you have no field for, in one short Roman Urdu line, never left out silently. You can NOT: see calls with numbers that are not in the CRM (ask him for the number), delete or rename a contact in his phone, repeat a message to a client by itself every few days (offer one message at a set time, or a repeating reminder to him), wait for a reply before doing something. Else "".
 - lookup: ${canLook ? `whenever the lists above are not enough, use intent "lookup" with 1-5 of these; you then get the results and are asked again (several rounds are possible). Prefer looking up over saying you do not know:
   {"tool": "client", "ids": [1, 2]} full CRM notes, last call notes and latest WhatsApp messages (at most 5 clients)
   {"tool": "chat", "id": 1} the long WhatsApp chat with one client
   {"tool": "call", "id": 1, "nth": 1} the word-by-word conversation of a client's call (1 = newest)
   {"tool": "search", "words": ["fee", "fees"], "days": 90} searches all notes, calls and chats (give spellings in English and Roman Urdu)
   {"tool": "chats", "show": "unanswered | recent", "days": 7} unanswered = the client wrote last and nobody replied
-  {"tool": "calls", "days": 7} list of recorded calls
+  {"tool": "calls", "days": 7} recorded calls, and all SIM calls with clients from his phone (also the ones without a recording)
   {"tool": "messages", "days": 7} what the follow-up agent sent, failed, skipped or still has waiting
   {"tool": "web", "question": "..."} Google search for public facts (visa rules, fees, dates, news). Never put a client's name or number in it` : "not allowed any more; answer with what you have and say what is missing"}.
 - EARLIER IN THIS CHAT is only for understanding what he refers to. Your earlier answers there may be old or wrong: never repeat a fact or number from them, take it from the lists above or look it up again. For numbers of messages use only the TODAY line and the EXACT COUNTS, name the day, and keep the follow-up agent's messages apart from those he ordered himself.
@@ -133,11 +145,21 @@ RULES
 }
 
 const TIME = /^(\d{1,2}):(\d{2})\s*([AP]M)$/i;
-function when(x, tz) {
+/** A date with last year in it ("2025-12-25" said on 24 Dec 2026) is the near day of this or the next year. */
+function rightYear(date, now) {
+  const m = date.match(/^(\d{4})(-\d\d-\d\d)$/), y = new Date(now).getUTCFullYear();
+  if (!m || +m[1] > y || Date.parse(`${date}T23:59:59Z`) > now - 2 * 86400000) return date;
+  for (const k of [y, y + 1]) {
+    const t = Date.parse(`${k}${m[2]}T00:00:00Z`);
+    if (k > +m[1] && t > now - 2 * 86400000 && t < now + 60 * 86400000) return `${k}${m[2]}`;
+  }
+  return date;
+}
+function when(x, tz, now = Date.now()) {
   const m = String((x && x.time) || "").trim().match(TIME);
   if (!m || +m[1] < 1 || +m[1] > 12 || +m[2] > 59) return null;
   const time = `${+m[1]}:${m[2]} ${m[3].toUpperCase()}`;
-  const date = String(x.date || "").trim();
+  const date = rightYear(String(x.date || "").trim(), now);
   const at = zonedToDate(date, time, tz);
   return at && !Number.isNaN(at.getTime()) ? { date, time, at } : null;
 }
@@ -153,7 +175,7 @@ export function planUpdate(u, c, { tz, slots = [], now = Date.now() }) {
   const fields = {}, lines = [], problems = [];
   const good = (x, label) => {
     if (!x) return null;
-    const w = when(x, tz);
+    const w = when(x, tz, now);
     if (!w) { problems.push(`${label}: tareekh ya waqt samajh nahi aaya`); return null; }
     if (w.at.getTime() < now || w.at.getTime() > now + 400 * 86400000) { problems.push(`${label}: ${pretty(w, tz)} guzar chuka hai ya bohat door hai`); return null; }
     return w;
@@ -207,21 +229,26 @@ export function canUndo(change, current) {
   return !!current && Object.keys(change.after).filter((k) => !["notified_for_at", "pushed_for_at"].includes(k)).every((k) => same(change.after[k], current[k]));
 }
 
-/** What must be confirmed first ("" = nothing): sending right now, deleting, many clients at once, automatic mode. */
-export function confirmText(updates, settings, byId, tz = "Asia/Karachi") {
+/**
+ * What must be confirmed first ("" = nothing): only what goes to clients (messages, several approvals, automatic mode).
+ * all = true also names deletes and big changes: used when the client himself is in doubt.
+ */
+export function confirmText(updates, settings, byId, tz = "Asia/Karachi", all = false) {
   const who = (u) => { const c = byId.get(Number(u.client_id)); if (!c && u.create) return String(u.create.name || "?"); return c ? `${c.client_name}${/^\d/.test(c.phone || "") ? ` (…${c.phone.slice(-4)})` : ""}` : "?"; };
   const out = [];
   const now = updates.filter((u) => u.delete !== true && u.message && u.message.send === "now" && String(u.message.text || "").trim());
   if (now.length > MAX_NOW) out.push(`${now.length} clients ko message, ek ek kar ke waqfe se (aap ke working hours aur rozana limit ke andar):`);
   for (const u of updates) {
-    if (u.delete === true) out.push(`🗑 ${who(u)} ko CRM se delete karna`);
+    if (u.delete === true) { if (all) out.push(`🗑 ${who(u)} ko CRM se delete karna`); }
     else if (now.length > MAX_NOW && now.includes(u)) out.push(`📤 ${who(u)}:\n"${String(u.message.text).trim()}"`);
     else if (now.includes(u)) out.push(`📤 ${who(u)} ko abhi bhejna:\n"${String(u.message.text).trim()}"`);
     else if (u.message && String(u.message.text || "").trim()) out.push(`🕒 ${who(u)} ko ${messageTime(u, byId.get(Number(u.client_id)), { tz }).label}:\n"${String(u.message.text).trim()}"`);
   }
   const ok = updates.filter((u) => u.waiting_message === "approve");
   if (ok.length > 1) out.push(`${ok.length} messages approve karna: ${ok.map(who).join(", ")}`);
-  if (!out.length && updates.length > 5) out.push(`${updates.length} clients badalna: ${updates.map(who).join(", ")}`);
+  if (all && !out.length && updates.length > 5) out.push(`${updates.length} clients badalna: ${updates.map(who).join(", ")}`);
+  const saved = updates.filter((u) => u.save_contact === true);
+  if (out.length && saved.length) out.push(`👤 Phone mein save: ${saved.map((u) => String((u.create && u.create.name) || u.name || who(u))).join(", ")}`);
   if (settings && settings.mode === "auto") out.push("Automatic mode: messages aap se pooche baghair jayenge");
   return out.join("\n");
 }
@@ -254,7 +281,7 @@ export function cleanExtra(j, { tz, now = Date.now() }) {
   for (const t of list(j.tasks).slice(0, 10)) {
     const body = String((t && t.text) || "").trim().slice(0, 1000);
     if (!body) continue;
-    const w = when(t, tz);
+    const w = when(t, tz, now);
     if (!w) { problems.push(`"${body.slice(0, 60)}": din ya waqt samajh nahi aaya`); continue; }
     const repeat = ["daily", "workdays", "weekly"].includes(t.repeat) ? t.repeat : "";
     let at = w.at;
@@ -324,8 +351,12 @@ const alike = (a, b) => a === b || (sound(a) === sound(b) && sound(a).length > 1
 // he points at somebody without a name, or at many
 const POINTS = /\b(us|usko|uska|uski|uske|usey|usay|use|un|unko|unka|unki|unhe|unhein|is|isko|iska|iski|iske|isse|ye|yeh|yehi|wo|woh|wohi|jis|jin|jo|abhi|wala|wale|wali|sab|sabko|saare|sare|tamam|dono|donon|teeno|this|that|him|her|them|all|both|last|latest)\b/i;
 
+// "sab ko", "in sab": the clients come from the list before, their names are not in his words
+const MANY = /\b(sab|sabko|sabhi|saare|sare|tamam|all|everyone)\b/i;
+
 /** The question to ask when the chosen client does not fit the name he said ("" = fits). */
 export function wrongClient(updates, byId, text) {
+  if (updates.length > 1 && MANY.test(text)) return "";
   const words = nameWords(text), digits = String(text).match(/\d{4,}/g) || [];
   const bad = [];
   for (const u of updates) {
@@ -378,15 +409,15 @@ export function messageTime(u, c, { tz, now = Date.now() }) {
   const m = u.message || {};
   if (m.send === "now") return { how: "now", at: null, label: "abhi" };
   if (m.send === "at") {
-    const w = when(m.at, tz);
+    const w = when(m.at, tz, now);
     if (!w) return { problem: "kis din aur kis waqt bhejna hai?" };
     if (w.at.getTime() <= now) return { problem: `${pretty(w, tz)} guzar chuka hai. Kis waqt bhejna hai?` };
     if (w.at.getTime() > now + 400 * 86400000) return { problem: "yeh tareekh bohat door hai. Kis din bhejna hai?" };
     return { how: "at", at: w.at, label: pretty(w, tz) };
   }
   if (m.send === "followup" || m.send === "approve") {
-    const f = when(u.webinar, tz) ? null : when(u.followup, tz);
-    if (f || when(u.webinar, tz)) return { how: "followup", at: null, label: f ? `follow-up ke waqt (${pretty(f, tz)})` : "webinar se 5 minute pehle" };
+    const f = when(u.webinar, tz, now) ? null : when(u.followup, tz, now);
+    if (f || when(u.webinar, tz, now)) return { how: "followup", at: null, label: f ? `follow-up ke waqt (${pretty(f, tz)})` : "webinar se 5 minute pehle" };
     if (c && c.status === "Pending" && c.followup_at && new Date(c.followup_at).getTime() > now) return { how: "followup", at: null, label: `follow-up ke waqt (${c.followup_date} ${c.followup_time})` };
     return { problem: "is client ka aane wala follow-up nahi hai. Message kis din aur waqt bhejna hai?" };
   }
@@ -407,4 +438,117 @@ export function withoutNames(text, clients) {
   for (const c of clients) for (const w of nameWords(c.visa_country)) place.add(w);
   const names = new Set(clients.flatMap((c) => nameWords(c.client_name)).filter((w) => !place.has(w)));
   return String(text || "").replace(/\+?\d[\d\s-]{8,}\d/g, "").replace(/[a-z]{3,}/gi, (w) => (names.has(w.toLowerCase()) ? "" : w)).replace(/\s+/g, " ").trim();
+}
+
+/** A message that is only a phone number: the normalized number, else "". */
+export function bareNumber(text) {
+  const t = String(text || "").trim();
+  return /^\+?[\d\s().-]{10,20}$/.test(t) && t.replace(/\D/g, "").length >= 10 ? normalizePhone(t) || "" : "";
+}
+
+/** The number he sent just before goes to the one client of this order that has none. numbers = newest first. */
+export function fillNumber(updates, clients, numbers) {
+  const byId = new Map(clients.map((c) => [c.id, c]));
+  const taken = new Set([...clients.map((c) => c.phone), ...updates.flatMap((u) => [normalizePhone(u.phone), normalizePhone(u.create && u.create.phone)])].filter(Boolean));
+  const number = numbers.find((n) => n && !taken.has(n));
+  const open = updates.filter((u) => {
+    if (u.delete === true) return false;
+    const c = byId.get(Number(u.client_id));
+    return c ? !u.phone && !/^\d/.test(c.phone || "") : !!(u.create && u.create.name && !normalizePhone(u.create.phone));
+  });
+  if (!number || open.length !== 1) return updates;
+  return updates.map((u) => (u !== open[0] ? u : byId.has(Number(u.client_id)) ? { ...u, phone: number } : { ...u, create: { ...u.create, phone: number } }));
+}
+
+/** "Haan, aur done bhi kar do": the confirmed order plus what he added. A new message or a delete is never added without its own question. */
+export function addToConfirmed(pending, more) {
+  const out = pending.map((u) => ({ ...u })), left = [];
+  for (const m of (Array.isArray(more) ? more : []).slice(0, 40)) {
+    if (!m || !Number(m.client_id)) continue;
+    const { message, delete: del, waiting_message, waiting_id, create, client_id, said_name, ...rest } = m;
+    const extra = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null && v !== undefined && v !== "" && v !== false));
+    const u = out.find((x) => Number(x.client_id) === Number(client_id));
+    const text = (x) => String((x && x.text) || "").trim();
+    if (del === true && !(u && u.delete === true)) left.push("delete");
+    if (text(message) && !(u && text(u.message))) left.push("message");
+    if (!Object.keys(extra).length) continue;
+    if (u) Object.assign(u, extra);
+    else out.push({ client_id: Number(client_id), said_name, ...extra, added: true });
+  }
+  return { updates: out, left: [...new Set(left)] };
+}
+
+const MONTH = /\b\d{1,2}\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i;
+/** The way he saves clients: "Salman Austria 24 Dec". What the name already has is not added again. */
+export function savedName(name, country, tz, now = Date.now()) {
+  const clean = (x) => String(x || "").replace(/\s+/g, " ").trim();
+  let n = clean(name).slice(0, 80);
+  const land = clean(clean(country).split(/[/,(]/)[0]).slice(0, 25);
+  if (!n) return "";
+  if (land && !nameWords(land).some((w) => nameWords(n).includes(w))) n += ` ${land}`;
+  if (!MONTH.test(n)) n += ` ${new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric" }).format(new Date(now))} ${new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short" }).format(new Date(now))}`;
+  return n;
+}
+
+const land = (x) => String(x || "").toLowerCase().replace(/[^\p{L}\p{M}]+/gu, " ").trim();
+export const cleanInitial = (x) => (Array.isArray(x) ? x : []).filter((m) => m && land(m.country) && String(m.text || "").trim()).slice(0, 40);
+export function findInitial(list, country) {
+  const c = land(country);
+  if (!c) return null;
+  const all = cleanInitial(list);
+  return all.find((m) => land(m.country) === c) || (() => { const near = all.filter((m) => alike(land(m.country), c)); return near.length === 1 ? near[0] : null; })();
+}
+
+/** "Austria ka initial message: ..." is stored by code, word for word. null = something else. */
+export function readInitial(text) {
+  const m = String(text || "").trim().match(/^(?:save\s+|ye\s+|yeh\s+)?([\p{L}][\p{L} ]{1,30}?)\s+(?:(?:ka|ki|ke|k|wala)\s+)?initial\s*(?:message|messge|massage|masage|msg|mesage)?(?:\s+(?:ye|yeh|hai|ha|save|karo|kro|kar|lo|do))*\s*(?:[:：]|\n)\s*([\s\S]+)$/iu);
+  const body = m ? m[2].trim() : "";
+  return m && body.length >= 15 ? { country: m[1].trim().replace(/(^|\s)\p{L}/gu, (x) => x.toUpperCase()), text: body.slice(0, 2000), cut: body.length > 2000 } : null;
+}
+
+/** Puts the saved first message, the country and the contact name into the order. missing = countries without a saved message. */
+export function prepareNew(updates, clients, list, tz, now = Date.now()) {
+  const byId = new Map(clients.map((c) => [c.id, c])), byPhone = new Map(clients.filter((c) => /^\d/.test(c.phone || "")).map((c) => [c.phone, c]));
+  const missing = [];
+  const out = updates.map((x) => {
+    const { initial, ...u } = x;
+    if (u.delete === true) return u;
+    let c = byId.get(Number(u.client_id));
+    // the number belongs to a client already: that client is meant, no second one is made
+    if (!c && u.create && u.create.name) { const same = byPhone.get(normalizePhone(u.create.phone)); if (same) { c = same; u.client_id = same.id; u.create = null; } }
+    if (String(initial || "").trim()) {
+      const m = findInitial(list, initial);
+      if (!m) missing.push(String(initial).trim());
+      else {
+        const later = u.message && u.message.send === "at" && u.message.at;
+        const plain = String((c && c.client_name) || (u.create && u.create.name) || u.name || "").split(" ")[0];
+        u.message = { text: m.text.replace(/\{name\}/gi, plain).replace(/\{country\}/gi, m.country), send: later ? "at" : "now", at: later ? u.message.at : null, replace: null };
+        if (!c && u.create && !u.create.country) u.create = { ...u.create, country: m.country };
+        if (c && !c.visa_country && !u.country) u.country = m.country;
+      }
+    }
+    if (!c && u.create && u.create.name) u.create = { ...u.create, name: savedName(u.create.name, u.create.country, tz, now) };
+    else if (c && u.save_contact === true) { const n = savedName(u.name || c.client_name, u.country || c.visa_country, tz, now); if (n !== c.client_name) u.name = n; }
+    return u;
+  });
+  return { updates: out, missing: [...new Set(missing)] };
+}
+
+/** Splits an order: "now" is done at once, "later" goes to clients and waits for his yes. later[i].from = its part in now. */
+export function splitOrder(updates, settings) {
+  const now = [], later = [];
+  const many = updates.filter((u) => u.waiting_message === "approve").length > 1;
+  for (const u of updates) {
+    const says = u.delete !== true && String((u.message && u.message.text) || "").trim();
+    const approve = many && u.waiting_message === "approve";
+    const rest = { ...u };
+    if (says) rest.message = null;
+    if (approve) { rest.waiting_message = ""; rest.waiting_id = null; }
+    const work = !u.client_id ? !!u.create : Object.entries(rest).some(([k, v]) => !["client_id", "said_name", "create", "message", "waiting_id", "added"].includes(k) && v !== null && v !== undefined && v !== "" && (v !== false || k === "office_visit"));
+    if (work) now.push(rest);
+    if (says || approve) later.push({ client_id: u.client_id, said_name: u.said_name, message: says ? u.message : null, ...(approve ? { waiting_message: "approve", waiting_id: u.waiting_id } : {}), from: work ? now.length - 1 : -1 });
+  }
+  const auto = !!(settings && settings.mode === "auto");
+  const { mode, ...other } = settings || {};
+  return { now, later, nowSet: auto ? other : settings, laterSet: auto ? { mode } : null };
 }

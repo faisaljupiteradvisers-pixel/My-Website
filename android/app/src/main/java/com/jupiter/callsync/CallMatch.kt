@@ -11,6 +11,18 @@ object CallMatch {
             .minByOrNull { minOf(Math.abs(modified - it.end), Math.abs(begin - it.start)) }
     }
 
+    /** The same number format as the CRM (92300...); "" = not a normal phone number. */
+    fun phone(raw: String): String {
+        var d = raw.filter { it in '0'..'9' }
+        if (d.startsWith("00")) d = d.drop(2)
+        return when {
+            d.length == 11 && d.startsWith("03") -> "92" + d.drop(1)
+            d.length == 10 && d.startsWith("3") -> "92$d"
+            d.length in 9..15 -> d
+            else -> ""
+        }
+    }
+
     /** What to do with a finished upload: true = delete the file now, false = stop watching it, null = wait. */
     fun afterUpload(status: String, hasNotes: Boolean, ageMs: Long): Boolean? = when {
         status == "done" && hasNotes -> true

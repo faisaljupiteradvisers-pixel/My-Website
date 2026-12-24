@@ -226,6 +226,50 @@ object Cloud {
         return a
     }
 
+    // ---------------- WhatsApp agent (admin account only) ----------------
+    fun isAdmin(ctx: Context): Boolean {
+        val r = authed(ctx, "GET", "/rest/v1/profiles?id=eq.${Store.userId(ctx)}&select=role")
+        if (r.code !in 200..299) throw HttpError(r.code, errText(r))
+        val a = JSONArray(r.body)
+        return a.length() > 0 && a.getJSONObject(0).optString("role") == "admin"
+    }
+
+    data class NewContact(val id: Long, val name: String, val phone: String)
+
+    fun pendingContacts(ctx: Context): List<NewContact> {
+        val r = authed(ctx, "GET", "/rest/v1/phone_contacts?owner_id=eq.${Store.userId(ctx)}&status=eq.pending&select=id,name,phone&order=id&limit=50")
+        if (r.code !in 200..299) throw HttpError(r.code, errText(r))
+        val a = JSONArray(r.body)
+        return (0 until a.length()).map { i -> a.getJSONObject(i).let { NewContact(it.getLong("id"), it.getString("name"), it.getString("phone")) } }
+    }
+
+    fun contactResult(ctx: Context, id: Long, status: String, error: String) {
+        val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        val body = JSONObject().put("status", status).put("error", error).put("updated_at", iso.format(java.util.Date())).toString().toByteArray()
+        val r = authed(ctx, "PATCH", "/rest/v1/phone_contacts?id=eq.$id", body, extra = mapOf("Prefer" to "return=minimal"))
+        if (r.code !in 200..299) throw HttpError(r.code, errText(r))
+    }
+
+    /** The numbers of all CRM clients of this account. */
+    fun clientPhones(ctx: Context): Set<String> {
+        val out = HashSet<String>()
+        var from = 0
+        while (true) {
+            val r = authed(ctx, "GET", "/rest/v1/clients?owner_id=eq.${Store.userId(ctx)}&select=phone&order=id&limit=1000&offset=$from")
+            if (r.code !in 200..299) throw HttpError(r.code, errText(r))
+            val a = JSONArray(r.body)
+            for (i in 0 until a.length()) CallMatch.phone(text(a.getJSONObject(i), "phone").takeIf { !it.startsWith("unlinked") } ?: "").let { if (it.isNotBlank()) out.add(it) }
+            if (a.length() < 1000) return out
+            from += 1000
+        }
+    }
+
+    fun addPhoneCalls(ctx: Context, calls: JSONArray) {
+        val r = authed(ctx, "POST", "/rest/v1/phone_calls?on_conflict=owner_id,phone,started_at", calls.toString().toByteArray(),
+            extra = mapOf("Prefer" to "resolution=ignore-duplicates,return=minimal"))
+        if (r.code !in 200..299) throw HttpError(r.code, errText(r))
+    }
+
     fun heartbeat(ctx: Context, device: JSONObject) {
         val body = JSONArray().put(device).toString().toByteArray()
         authed(ctx, "POST", "/rest/v1/devices?on_conflict=user_id,device_id", body,

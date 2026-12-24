@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
     private val bg = Color.parseColor("#F6F6FB")
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        CallSyncService.start(this)
+        CallSyncService.start(this, CallSyncService.ACTION_SCAN)
         render()
     }
     private val pickAudio = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) importAudio(uri) }
@@ -288,6 +288,14 @@ class MainActivity : AppCompatActivity() {
         out.add(Step("Reminder notifications", "Follow-up reminders need notifications to be on for FollowFK.",
             Reminders.notificationsOn(this), "Open") {
             startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
+        })
+        // only for the account that has the WhatsApp agent
+        if (Store.userId(this).isNotBlank() && Store.str(this, "agent_uid") == Store.userId(this)) out.add(Step("Save clients as contacts",
+            "When you tell the WhatsApp agent to save a client, FollowFK saves the number in this phone, so WhatsApp shows the name. Contacts you already have are never changed.",
+            PhoneBook.canSave(this), "Allow") {
+            val w = android.Manifest.permission.WRITE_CONTACTS
+            if (Store.flag(this, "contacts_asked") && !ActivityCompat.shouldShowRequestPermissionRationale(this, w)) { DeviceHelper.openAppDetails(this); toast("Permissions → Contacts → Allow") }
+            else { Store.setFlag(this, "contacts_asked"); permLauncher.launch(arrayOf(w, android.Manifest.permission.READ_CONTACTS)) }
         })
         out.add(Step("Battery: Unrestricted", "So the phone does not stop FollowFK in the background.",
             DeviceHelper.batteryUnrestricted(this), "Allow") { DeviceHelper.requestBattery(this) })

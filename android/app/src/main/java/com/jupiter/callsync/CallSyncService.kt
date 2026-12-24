@@ -96,6 +96,7 @@ class CallSyncService : Service() {
     private var micFile: File? = null
     private var micStart = 0L
     private var lastBeat = 0L
+    @Volatile private var callsChanged = false
     // WhatsApp / internet calls (seen as the phone's audio mode "in communication")
     @Volatile private var voipOn = false
     @Volatile private var voipStart = 0L
@@ -161,6 +162,7 @@ class CallSyncService : Service() {
                 Store.askMode(this) -> "Ready for calls. When a call ends you choose: Save to CRM or Personal."
                 else -> "Ready: every call recording goes to your CRM"
             })
+            phoneBook(heartbeat)
             if (heartbeat || sent > 0) beat()
             askPending()
         } catch (_: Exception) {
@@ -168,6 +170,21 @@ class CallSyncService : Service() {
             if (wl.isHeld) try { wl.release() } catch (_: Exception) {}
             sendBroadcast(Intent(BROADCAST).setPackage(packageName))
         }
+    }
+
+    /** Contacts and call list for the WhatsApp agent. A problem here never stops the recordings. */
+    private fun phoneBook(full: Boolean) {
+        try {
+            val uid = Store.userId(this)
+            if (full) Store.setStr(this, "agent_uid", if (Cloud.isAdmin(this)) uid else "")
+            if (uid.isBlank() || Store.str(this, "agent_uid") != uid) return
+            val waiting = PhoneBook.saveContacts(this)
+            if (waiting > 0 && System.currentTimeMillis() - Store.long(this, "contacts_told") > 6 * 3_600_000L) {
+                Store.setLong(this, "contacts_told", System.currentTimeMillis())
+                alert("$waiting contact(s) waiting to be saved", "Tap, then press \"Allow\" next to \"Save clients as contacts\".", setup = true)
+            }
+            if (full || callsChanged) { PhoneBook.sendCalls(this); callsChanged = false }
+        } catch (e: Exception) { android.util.Log.w("FollowFK", "phoneBook: $e") }
     }
 
     private fun checkConfig() {
@@ -202,6 +219,7 @@ class CallSyncService : Service() {
             .put("queue", Store.queue(this).size)
             .put("folders", DeviceHelper.recordingFolders().size)
             .put("reminders", Reminders.report(this))
+            .put("contacts", PhoneBook.canSave(this))
         try {
             Cloud.heartbeat(this, JSONObject()
                 .put("device_id", Store.deviceId(this)).put("platform", "android")
@@ -233,6 +251,7 @@ class CallSyncService : Service() {
             if (recordsItself() && !serviceOff && Store.autoSync(this) && !manualRecording) startMic(manual = false)
         }
         if (state == TelephonyManager.CALL_STATE_IDLE && lastState == TelephonyManager.CALL_STATE_OFFHOOK) {
+            callsChanged = true
             val started = callStart
             val ended = System.currentTimeMillis()
             val on = !serviceOff && Store.autoSync(this)
@@ -562,8 +581,8 @@ class CallSyncService : Service() {
             .build()
     }
 
-    private fun alert(title: String, text: String) {
-        val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    private fun alert(title: String, text: String, setup: Boolean = false) {
+        val open = PendingIntent.getActivity(this, if (setup) 3 else 2, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_SETUP, setup), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(this, CH_ALERT)
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setContentTitle(title).setContentText(text)
