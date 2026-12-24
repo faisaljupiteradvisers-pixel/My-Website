@@ -724,6 +724,8 @@ function deviceSetupList(d) {
     ["Permissions", s.permissions],
     ["Call recordings folder", s.all_files],
     ...(s.phone_recorder_needed ? [["Phone auto call recording", s.phone_recorder_seen]] : []),
+    ...("wa_calls" in s ? [["WhatsApp calls setting", s.wa_calls]] : []),
+    ...(s.wa_last ? [[`Last WhatsApp call: ${s.wa_last}`, s.wa_last === "recorded"]] : []),
     ["Battery unrestricted", s.battery],
     ...(s.reminders ? [["Reminders on time", s.reminders.on && s.reminders.notifications && s.reminders.exact]] : []),
   ] : [

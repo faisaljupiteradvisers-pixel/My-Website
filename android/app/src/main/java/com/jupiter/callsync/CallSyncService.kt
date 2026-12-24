@@ -238,6 +238,8 @@ class CallSyncService : Service() {
             .put("queue", Store.queue(this).size)
             .put("folders", DeviceHelper.recordingFolders().size)
             .put("reminders", Reminders.report(this))
+            .put("wa_calls", CallAccessService.enabled(this) || Build.VERSION.SDK_INT <= 28)
+            .put("wa_last", Store.str(this, "wa_last"))
             .put("contacts", PhoneBook.canSave(this))
             .put("switch", true).put("paused", !Store.autoSync(this))
         try {
@@ -485,6 +487,17 @@ class CallSyncService : Service() {
                     voipOn = false
                     android.util.Log.i("FollowFK", "WhatsApp/internet call ended; recorded=$voipMic")
                     val start = voipStart
+                    // shown in the CRM, so a call that was not recorded can be explained
+                    val why = when {
+                        serviceOff || !Store.autoSync(this) -> "recording was off"
+                        voipMic && micHeard -> "recorded"
+                        voipMic -> "only silence"
+                        !CallAccessService.enabled(this) && Build.VERSION.SDK_INT > 28 -> "setting is off"
+                        else -> "microphone did not start"
+                    }
+                    Store.setStr(this, "wa_last", why)
+                    Store.log(this, "WhatsApp call: $why")
+                    lastBeat = 0L
                     getSystemService(NotificationManager::class.java).cancel(ASK_ID)
                     if (voipMic) {
                         voipMic = false
