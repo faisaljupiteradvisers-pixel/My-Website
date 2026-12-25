@@ -391,6 +391,11 @@ function finishNotes(raw, chain, meeting) {
   return `${meeting ? `${meeting} Meeting\n\n` : ""}${body}\n\nNext Follow-ups:\n${steps.length ? steps.join("\n") : "• No follow-up date agreed"}`;
 }
 
+/** A "real call" without any conversation, notes or assessment: the AI answered with empty / cut JSON. */
+export function isEmptyResult(r) {
+  return !!r.meaningful && ![r.conversation, r.crm_notes, r.ai_assessment].some((x) => String(x || "").trim());
+}
+
 /** Turns the AI JSON into the text formats the CRM stores. */
 export function formatResult(ai, { app = "", mode = "" } = {}) {
   const type = String(ai.recording_type || "");

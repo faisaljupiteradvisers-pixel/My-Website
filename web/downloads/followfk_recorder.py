@@ -34,7 +34,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -269,9 +269,10 @@ def _exe_of(pid: int) -> str:
         k32.CloseHandle(h)
 
 
-def apps_recording_now() -> list[str]:
+def apps_recording_now() -> list[str] | None:
     """Exe names of programs that have an ACTIVE microphone session right now (Windows Core Audio).
-    Works on every Windows 10/11 build, unlike the privacy registry."""
+    Works on every Windows 10/11 build, unlike the privacy registry.
+    "" = a program that Windows does not let us name. None = Windows could not tell."""
     ole = ctypes.windll.ole32
     if not getattr(_com_ready, "ok", False):
         ole.CoInitializeEx(None, 0)
@@ -280,12 +281,12 @@ def apps_recording_now() -> list[str]:
     me = os.getpid()
     en = ctypes.c_void_p()
     if ole.CoCreateInstance(ctypes.byref(_CLSID_ENUM), None, 23, ctypes.byref(_IID_ENUM), ctypes.byref(en)) != 0:
-        return names
+        return None
     coll = ctypes.c_void_p()
     try:
         # EnumAudioEndpoints(eCapture=1, DEVICE_STATE_ACTIVE=1)
         if _vcall(en, 3, 1, 1, ctypes.byref(coll)) != 0:
-            return names
+            return None
         cnt = ctypes.c_uint()
         _vcall(coll, 3, ctypes.byref(cnt))
         for i in range(cnt.value):
@@ -310,7 +311,7 @@ def apps_recording_now() -> list[str]:
                         _vcall(ctl2, 14, ctypes.byref(pid))
                         if pid.value and pid.value != me:
                             exe = _exe_of(pid.value)
-                            if exe and exe not in names:
+                            if exe not in names:
                                 names.append(exe)
                     except Exception:
                         pass
@@ -345,10 +346,15 @@ def _whatsapp_running() -> bool:
 def call_app_using_mic(include_browsers: bool) -> str | None:
     # 1) Core Audio: which programs are capturing from a microphone right now
     try:
-        for exe in apps_recording_now():
+        apps = apps_recording_now()
+        for exe in apps or []:
             label = _label_for_exe(exe, include_browsers)
             if label:
                 return label
+        # Nobody uses the microphone: no call. The registry can keep saying "Zoom is using it" long after
+        # the meeting (Zoom crashed, PC was switched off), and then the recording never ended.
+        if apps is not None and "" not in apps and not call_window_title():
+            return None
     except Exception as e:
         log("core audio check: " + repr(e))
     # 2) Windows privacy registry (older builds), 3) call window title
@@ -545,12 +551,21 @@ class Recorder:
             self.started = time.time()
             self.source = source
             self.name_hint = whatsapp_window_name()
+            self.save_part()
             self._writer = threading.Thread(target=self._write_loop, daemon=True)
             self._writer.start()
             log(f"Recording started ({source}) {self.name_hint}")
         except Exception:
             p.terminate()
             raise
+
+    def save_part(self):
+        """Who / when of the running call, kept next to the raw audio: used if the recorder dies before the call ends."""
+        try:
+            Path(str(self._base) + ".part").write_text(json.dumps(
+                {"source": self.source, "name_hint": self.name_hint, "started": self.started}), encoding="utf-8")
+        except Exception as e:
+            log("part file: " + repr(e))
 
     def _write_loop(self):
         mic_ch, mic_rate, loop_ch, loop_rate = self._fmt
@@ -582,49 +597,91 @@ class Recorder:
         self._mic_raw.close(); self._pc_raw.close()
         if self._p:
             self._p.terminate(); self._p = None
-        secs = time.time() - self.started
-        base = self._base
-        mic_f, pc_f = Path(str(base) + ".mic.raw"), Path(str(base) + ".pc.raw")
+        # if this fails (disk full ...), the raw files stay and recover_unfinished() tries again after a restart
+        return save_recording(self._base, ".raw", time.time() - self.started, self.source, self.name_hint, self.started)
+
+
+def save_recording(base: Path, ext: str, secs: float, source: str, name_hint: str, started: float) -> dict | None:
+    """Raw mic + computer sound -> stereo OGG + queue entry. The raw files go only after that worked."""
+    mic_f, pc_f = Path(str(base) + ".mic" + ext), Path(str(base) + ".pc" + ext)
+    meta = _mix(base, mic_f, pc_f, secs, source, name_hint, started)
+    for f in (mic_f, pc_f, Path(str(base) + ".part")):
+        f.unlink(missing_ok=True)
+    return meta
+
+
+def _mix(base: Path, mic_f: Path, pc_f: Path, secs: float, source: str, name_hint: str, started: float) -> dict | None:
+    if secs < MIN_CALL_SEC:
+        log(f"Too short ({int(secs)}s), not saved")
+        return None
+    out = Path(str(base) + ".ogg")
+    n = max(mic_f.stat().st_size, pc_f.stat().st_size) // 2
+    loud = 0.0
+    remote_blocks = 0   # 5 s blocks where the other side (right channel) is audible
+    with sf.SoundFile(str(out), "w", samplerate=RATE, channels=2, format="OGG", subtype="VORBIS") as w, \
+            mic_f.open("rb") as fm, pc_f.open("rb") as fp:
+        block = RATE * 5   # small blocks: libsndfile's Vorbis encoder overflows the stack on ~40 s writes
+        for _ in range(0, n, block):
+            a = np.frombuffer(_even(fm.read(block * 2)), dtype=np.int16)
+            b = np.frombuffer(_even(fp.read(block * 2)), dtype=np.int16)
+            m = max(len(a), len(b))
+            if m == 0:
+                break
+            st = np.zeros((m, 2), dtype=np.float32)
+            st[: len(a), 0] = a / 32768.0
+            st[: len(b), 1] = b / 32768.0
+            loud = max(loud, float(np.abs(st).mean()))
+            if float(np.abs(st[:, 1]).mean()) > 0.002:
+                remote_blocks += 1
+            w.write(st)
+    if loud < 0.0015:
+        out.unlink(missing_ok=True)
+        log("Silent recording, not saved")
+        return None
+    if source != "Manual recording" and remote_blocks < 2 and secs < 180:
+        out.unlink(missing_ok=True)   # only my side was heard: a WhatsApp voice note, not a call
+        log("One-sided audio (voice note?), not saved")
+        return None
+    meta = {"file": out.name, "source": source, "name_hint": name_hint, "seconds": int(secs),
+            "recorded_at": datetime.fromtimestamp(started, timezone.utc).isoformat(), "attempts": 0, "next_try": 0}
+    Path(str(base) + ".json").write_text(json.dumps(meta), encoding="utf-8")
+    log(f"Saved {out.name} ({int(secs)}s)")
+    return meta
+
+
+def _even(b: bytes) -> bytes:
+    return b[: len(b) // 2 * 2]   # a cut-off file can end in the middle of a sample
+
+
+def recover_unfinished():
+    """Calls that were being recorded when the PC / recorder went off: save what was recorded until then.
+    Runs once per start, before this copy records anything."""
+    for f in [*QUEUE_DIR.glob("*.mic.raw"), *QUEUE_DIR.glob("*.mic.rec")]:
+        base = Path(str(f)[:-8])
+        mic, pc, part = Path(str(base) + ".mic.rec"), Path(str(base) + ".pc.rec"), Path(str(base) + ".part")
         try:
-            if secs < MIN_CALL_SEC:
-                log(f"Too short ({int(secs)}s), not saved")
-                return None
-            out = Path(str(base) + ".ogg")
-            n = max(mic_f.stat().st_size, pc_f.stat().st_size) // 2
-            loud = 0.0
-            remote_blocks = 0   # 5 s blocks where the other side (right channel) is audible
-            with sf.SoundFile(str(out), "w", samplerate=RATE, channels=2, format="OGG", subtype="VORBIS") as w, \
-                    mic_f.open("rb") as fm, pc_f.open("rb") as fp:
-                block = RATE * 5   # small blocks: libsndfile's Vorbis encoder overflows the stack on ~40 s writes
-                for _ in range(0, n, block):
-                    a = np.frombuffer(fm.read(block * 2), dtype=np.int16)
-                    b = np.frombuffer(fp.read(block * 2), dtype=np.int16)
-                    m = max(len(a), len(b))
-                    if m == 0:
-                        break
-                    st = np.zeros((m, 2), dtype=np.float32)
-                    st[: len(a), 0] = a / 32768.0
-                    st[: len(b), 1] = b / 32768.0
-                    loud = max(loud, float(np.abs(st).mean()))
-                    if float(np.abs(st[:, 1]).mean()) > 0.002:
-                        remote_blocks += 1
-                    w.write(st)
-            if loud < 0.0015:
-                out.unlink(missing_ok=True)
-                log("Silent recording, not saved")
-                return None
-            if self.source != "Manual recording" and remote_blocks < 2 and secs < 180:
-                out.unlink(missing_ok=True)   # only my side was heard: a WhatsApp voice note, not a call
-                log("One-sided audio (voice note?), not saved")
-                return None
-            meta = {"file": out.name, "source": self.source, "name_hint": self.name_hint, "seconds": int(secs),
-                    "recorded_at": datetime.fromtimestamp(self.started, timezone.utc).isoformat(), "attempts": 0, "next_try": 0}
-            Path(str(base) + ".json").write_text(json.dumps(meta), encoding="utf-8")
-            log(f"Saved {out.name} ({int(secs)}s)")
-            return meta
-        finally:
-            mic_f.unlink(missing_ok=True)
-            pc_f.unlink(missing_ok=True)
+            try:   # Windows refuses to rename a file that another copy is still recording to: leave that one alone
+                for kind in ("mic", "pc"):
+                    r = Path(f"{base}.{kind}.raw")
+                    if r.exists():
+                        r.rename(f"{base}.{kind}.rec")
+            except PermissionError:
+                log(f"{base.name}: still in use, left alone"); continue
+            try:
+                p = json.loads(part.read_text(encoding="utf-8"))
+            except Exception:
+                p = {}         # recorded by a version before 1.2.8: the start time is in the file name
+            if p.get("tries", 0) >= 3:
+                continue       # never works: keep the files, but do not try for ever
+            started = p.get("started") or datetime.strptime(base.name[3:18], "%Y%m%d_%H%M%S").timestamp()
+            part.write_text(json.dumps({**p, "started": started, "tries": p.get("tries", 0) + 1}), encoding="utf-8")
+            for x in (mic, pc):
+                x.touch()      # one side can be missing
+            secs = max(mic.stat().st_size, pc.stat().st_size) / 2 / RATE
+            log(f"Unfinished recording found: {base.name} ({int(secs)}s)")
+            save_recording(base, ".rec", secs, p.get("source", ""), p.get("name_hint", ""), started)
+        except Exception as e:
+            log(f"recover {base.name}: " + repr(e))
 
 
 # ----------------------------------------------------------------------------- engine
@@ -726,6 +783,7 @@ class Engine:
                     elif self.rec.active and not self.rec.name_hint:
                         self.rec.name_hint = whatsapp_window_name()
                         if self.rec.name_hint:
+                            self.rec.save_part()
                             self._live("recording", source=self.rec.source, since=datetime.fromtimestamp(self.rec.started, timezone.utc).isoformat(), who=self.rec.name_hint)
                     elif self.rec.active and time.time() - self.rec.started >= MIN_CALL_SEC:
                         new = whatsapp_window_name()   # a different contact name = a new call, split the recording
@@ -756,6 +814,7 @@ class Engine:
 
     def _uploader(self):
         last_beat = 0.0
+        recover_unfinished()
         while not self._stop.is_set():
             try:
                 if cloud.logged_in():

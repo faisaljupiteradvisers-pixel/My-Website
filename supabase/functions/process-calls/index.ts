@@ -15,7 +15,7 @@
 // - a DB trigger on call_jobs (011) also calls this function right after an upload; the cron stays as backup
 // - audio is deleted keep_audio_days after the notes are made (free storage stays small)
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { analyzeCall, formatResult, planSave, callRow, normalizePhone } from "./ai-core.js";
+import { analyzeCall, formatResult, isEmptyResult, planSave, callRow, normalizePhone } from "./ai-core.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -100,6 +100,8 @@ async function processJob(job: Job) {
       timeoutMs: 70000, // stay inside the Edge Function time limit; a slow model hands over to the light one
       compact: /could not be read/.test((job as unknown as { last_error?: string }).last_error || ""), // last reply was cut off (very long call)
     }), { app: job.app || "", mode: job.mode });
+    // The AI sometimes answers with empty JSON: ask again instead of saving a call without notes.
+    if (isEmptyResult(result)) throw Object.assign(new Error("The AI answer was empty"), { code: "net" });
   } catch (e) {
     const code = (e as { code?: string }).code || "net";
     const msg = `${code}: ${(e as Error).message}`.slice(0, 500);
