@@ -1661,7 +1661,7 @@ const ACTIONS = {
     const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
     authMsg(error ? friendlyAuthError(error.message) : "Password reset link sent. Check your email.", !!error);
   },
-  async logout() { closeDrawer(); await sb.auth.signOut(); },
+  async logout() { closeDrawer(); await sb.auth.signOut({ scope: "local" }); /* only this browser: the PC / phone recorders stay logged in */ },
   async refresh() { await loadAll(); render(); toast("Updated"); },
   theme() { setMode(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); if (state.route === "settings") render(); },
   accent: (el) => { applyAccent(el.dataset.accent); $all(".theme-card").forEach((s) => s.classList.toggle("active", s === el)); },

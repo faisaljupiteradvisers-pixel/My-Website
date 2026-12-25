@@ -34,7 +34,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.8"
+VERSION = "1.2.9"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -148,7 +148,8 @@ class Cloud:
                 return s["access"]
             r = requests.post(f"{SUPABASE_URL}/auth/v1/token?grant_type=refresh_token", json={"refresh_token": s["refresh"]},
                               headers={"apikey": ANON_KEY}, timeout=30)
-            if 400 <= r.status_code < 500:
+            if r.status_code in (400, 401, 403):   # the login is gone; 408 / 429 only mean "try again later"
+                log("Login ended: " + self._err(r))
                 self.sign_out()
                 raise Cloud.Error(401, "Session expired: please log in again.")
             if r.status_code >= 300:
@@ -756,6 +757,12 @@ class Engine:
                     last_cfg = time.time()
                 st = load_state()
                 if not cloud.logged_in():
+                    # logged out in the middle of a call: keep recording, save it when the call ends, upload after the next login
+                    if self.rec.active and not self.manual:
+                        off = 0 if call_app_using_mic(st.get("browsers", True)) and time.time() - self.rec.started <= MAX_CALL_SEC else off + 1
+                        if off >= 3:
+                            self._finish(); off = 0
+                        time.sleep(1); continue
                     self._set("Not logged in"); time.sleep(3); continue
                 if not self.service_on:
                     if self.rec.active and not self.manual:
@@ -1147,6 +1154,7 @@ class App:
 
     def login(self):
         f = self.clear()
+        self.__dict__.pop("st_title", None)   # else refresh() draws this page again every second and wipes the password
         self.label(f, "FollowFK Recorder", 18, bold=True)
         self.label(f, "Log in with your FollowFK CRM account. Every call on this PC is then recorded by itself and its notes appear in your CRM.", 10, self.MUTED).pack(pady=(4, 16))
         self.label(f, "Email", 9, self.MUTED)
@@ -1218,7 +1226,7 @@ class App:
     def refresh(self):
         if not cloud.logged_in() or not hasattr(self, "st_title") or not self.st_title.winfo_exists():
             if not cloud.logged_in() and self.frame and hasattr(self, "st_title"):
-                self.render()
+                self.show()   # the login ended: ask for it, calls are not recorded until then
             return
         e = self.engine
         if self.v_pause.get() == bool(load_state().get("paused")):   # switched in the CRM

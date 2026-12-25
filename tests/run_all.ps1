@@ -1,0 +1,15 @@
+# Runs all tests side by side (about 1 minute). publish.ps1 calls this: nothing goes live when a test fails.
+$t = $PSScriptRoot
+$jobs = @(
+  (Start-Job -Name "recording" -ArgumentList $t { param($t) python -B "$t\test_recording.py"; "EXIT $LASTEXITCODE" }),
+  (Start-Job -Name "login"     -ArgumentList $t { param($t) python -B "$t\test_login.py"; "EXIT $LASTEXITCODE" }),
+  (Start-Job -Name "website"   -ArgumentList $t { param($t) node "$t\test_web.mjs"; "EXIT $LASTEXITCODE" })
+)
+$jobs | Wait-Job -Timeout 180 | Out-Null
+$bad = 0
+foreach ($j in $jobs) {
+  $o = @(Receive-Job $j -ErrorAction SilentlyContinue)
+  if ($o -contains "EXIT 0") { "OK      $($j.Name): $(@($o | Where-Object { $_ -match '^PASS' }).Count) checks" } else { $bad++; "FAILED  $($j.Name)"; $o | Select-Object -Last 25 }
+}
+$jobs | Remove-Job -Force
+exit $bad

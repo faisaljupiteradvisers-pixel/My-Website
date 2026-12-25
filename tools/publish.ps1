@@ -9,6 +9,8 @@ $zip = "$env:TEMP\followfk_publish.zip"
 
 Set-Location $repo
 if (git status --porcelain -- followfk) { throw "followfk has uncommitted changes: commit them first." }
+powershell -NoProfile -ExecutionPolicy Bypass -File followfk\tests\run_all.ps1
+if ($LASTEXITCODE -ne 0) { throw "A test failed: nothing was published." }
 git archive --format=zip -o $zip HEAD:followfk
 if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
 

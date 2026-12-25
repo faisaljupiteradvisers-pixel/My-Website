@@ -112,7 +112,7 @@ object Cloud {
     }
 
     fun signOut(ctx: Context) {
-        try { call("POST", "/auth/v1/logout", ByteArray(0), token = token(ctx)) } catch (_: Exception) {}
+        try { call("POST", "/auth/v1/logout?scope=local", ByteArray(0), token = token(ctx)) } catch (_: Exception) {}
         Store.clearSession(ctx)
     }
 
