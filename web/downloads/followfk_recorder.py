@@ -34,7 +34,7 @@ import requests
 import soundfile as sf
 
 APP_NAME = "FollowFK Recorder"
-VERSION = "1.2.9"
+VERSION = "1.3.0"
 SUPABASE_URL = "https://wyggsdxplvduerqfeurq.supabase.co"
 ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind5Z2dzZHhwbHZkdWVycWZldXJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2OTIwMTYsImV4cCI6MjExMTI2ODAxNn0.CsUojiMi46cJ1XRkFzN8Uwj9wzggRfTRTgax0RLUEB0"
 WEB_APP = "https://followfk.github.io/"
@@ -61,21 +61,46 @@ IGNORE = ("followfk", "python", "audiodg", "speechruntime", "sihost", "searchhos
 
 
 # ----------------------------------------------------------------------------- state
+_last_state = "{}"
+_state_lock = threading.RLock()   # one reader or writer at a time: Windows cannot replace a file that is being read
+
+
 def load_state() -> dict:
-    try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    global _last_state
+    for _ in range(5):
+        try:
+            with _state_lock:
+                text = STATE_FILE.read_text(encoding="utf-8")
+                s = json.loads(text)
+                _last_state = text
+            return s
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            time.sleep(0.02)
+    return json.loads(_last_state)   # never "logged out" only because the file could not be read this moment
 
-
-_state_lock = threading.Lock()
 
 
 def save_state(**kw):
+    change_state(lambda s: s.update(kw))
+
+
+def change_state(fn):
+    """Read, change and write the state in one step. The file is swapped in whole: nobody ever reads half of it."""
     with _state_lock:
         s = load_state()
-        s.update(kw)
-        STATE_FILE.write_text(json.dumps(s, indent=1), encoding="utf-8")
+        fn(s)
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
+        for i in range(50):
+            try:
+                os.replace(tmp, STATE_FILE)
+                return
+            except PermissionError:      # being read right now
+                if i == 49:
+                    raise
+                time.sleep(0.02)
 
 
 def log(msg: str):
@@ -98,14 +123,57 @@ def device_id() -> str:
 
 
 # ----------------------------------------------------------------------------- cloud
+# Several CRM accounts on one PC: each logs in here once. The account in use stands at the top of the state file, the
+# others under "others". Calls go to the account in use; turning recording on in another account's CRM makes that one
+# the account in use and turns the old one off ("demote": accounts whose switch must still be turned off in the CRM).
+ACCOUNT_KEYS = ("email", "access", "refresh", "expires_at", "last_upload")
+
+
+def _put_aside(s: dict):
+    """The account in use becomes one of the others."""
+    uid = s.get("user_id")
+    if uid and s.get("refresh"):
+        s.setdefault("others", {})[uid] = {k: s.get(k) for k in ACCOUNT_KEYS}
+        s["demote"] = sorted({*s.get("demote", []), uid})
+
+
+def use_account(uid: str):
+    def f(s):
+        acc = s.get("others", {}).get(uid)
+        if not acc:
+            return
+        _put_aside(s)
+        s["others"].pop(uid)
+        s["demote"] = [u for u in s.get("demote", []) if u != uid]
+        s.update({k: acc.get(k) for k in ACCOUNT_KEYS}, user_id=uid, paused=False, switch_push=True, switch_seen=False)
+    change_state(f)
+
+
 class Cloud:
     class Error(Exception):
         def __init__(self, code: int, msg: str):
             super().__init__(msg)
             self.code = code
 
-    def __init__(self):
-        self._lock = threading.Lock()
+    _lock = threading.Lock()
+
+    def __init__(self, uid: str = ""):
+        self.uid = uid           # "" = the account in use
+
+    def of(self, uid: str) -> "Cloud":
+        return self if not uid or uid == load_state().get("user_id") else Cloud(uid)
+
+    def _creds(self, uid: str = "") -> dict:
+        s, uid = load_state(), uid or self.uid
+        return s if not uid or uid == s.get("user_id") else s.get("others", {}).get(uid, {})
+
+    def _put(self, uid: str, **kw):
+        def f(s):
+            if not uid or uid == s.get("user_id"):
+                s.update(kw)
+            elif uid in s.get("others", {}):
+                s["others"][uid].update(kw)
+        change_state(f)
 
     @staticmethod
     def _err(r) -> str:
@@ -115,11 +183,22 @@ class Cloud:
         except Exception:
             return r.text[:200] or f"HTTP {r.status_code}"
 
-    def _save(self, j: dict):
-        user = j.get("user") or {}
-        save_state(access=j["access_token"], refresh=j["refresh_token"],
-                   expires_at=time.time() + int(j.get("expires_in", 3600)),
-                   user_id=user.get("id") or load_state().get("user_id"), email=user.get("email") or load_state().get("email"))
+    @staticmethod
+    def _tokens(j: dict) -> dict:
+        return {"access": j["access_token"], "refresh": j["refresh_token"], "expires_at": time.time() + int(j.get("expires_in", 3600))}
+
+    def _login(self, j: dict):
+        """A login in this window: this account is in use from now on, one that was logged in before stays as another account."""
+        user = j["user"]
+
+        def f(s):
+            if s.get("user_id") != user["id"]:
+                _put_aside(s)
+                s.update(paused=False, switch_push=True, switch_seen=False, last_upload=None)
+            s.get("others", {}).pop(user["id"], None)
+            s["demote"] = [u for u in s.get("demote", []) if u != user["id"]]
+            s.update(self._tokens(j), user_id=user["id"], email=user.get("email") or "")
+        change_state(f)
 
     def sign_in(self, email: str, password: str):
         r = requests.post(f"{SUPABASE_URL}/auth/v1/token?grant_type=password", json={"email": email, "password": password},
@@ -131,17 +210,18 @@ class Cloud:
             elif "not confirmed" in e.lower():
                 e = "Please confirm your email first (check inbox / spam)."
             raise Cloud.Error(r.status_code, e)
-        self._save(r.json())
+        self._login(r.json())
 
     def logged_in(self) -> bool:
-        return bool(load_state().get("refresh"))
+        return bool(self._creds().get("refresh"))
 
-    def sign_out(self):
-        save_state(access="", refresh="", expires_at=0)
+    def sign_out(self, uid: str = ""):
+        self._put(uid or self.uid, access="", refresh="", expires_at=0)
 
     def token(self) -> str:
         with self._lock:
-            s = load_state()
+            uid = self.uid or load_state().get("user_id") or ""   # stays the same account, also if it is switched meanwhile
+            s = self._creds(uid)
             if not s.get("refresh"):
                 raise Cloud.Error(401, "Login required")
             if time.time() < s.get("expires_at", 0) - 120:
@@ -150,19 +230,20 @@ class Cloud:
                               headers={"apikey": ANON_KEY}, timeout=30)
             if r.status_code in (400, 401, 403):   # the login is gone; 408 / 429 only mean "try again later"
                 log("Login ended: " + self._err(r))
-                self.sign_out()
+                self.sign_out(uid)
                 raise Cloud.Error(401, "Session expired: please log in again.")
             if r.status_code >= 300:
                 raise Cloud.Error(r.status_code, self._err(r))
-            self._save(r.json())
-            return load_state()["access"]
+            t = self._tokens(r.json())
+            self._put(uid, **t)
+            return t["access"]
 
     def req(self, method: str, path: str, headers: dict | None = None, timeout: int = 60, **kw):
         h = {"apikey": ANON_KEY, **(headers or {})}
         r = None
         for attempt in range(2):
             if attempt:
-                save_state(expires_at=0)  # force a token refresh, then try once more
+                self._put(self.uid, expires_at=0)  # force a token refresh, then try once more
             h["Authorization"] = f"Bearer {self.token()}"
             r = requests.request(method, SUPABASE_URL + path, headers=h, timeout=timeout, **kw)
             if r.status_code != 401:
@@ -193,7 +274,7 @@ class Cloud:
 
     def recording_switch(self, set_to: bool | None = None) -> bool | None:
         """The on/off switch of this PC in the CRM. None = no answer, or this PC is not in the list yet."""
-        path = f"/rest/v1/devices?user_id=eq.{load_state().get('user_id')}&device_id=eq.{device_id()}&select=recording_on"
+        path = f"/rest/v1/devices?user_id=eq.{self.uid or load_state().get('user_id')}&device_id=eq.{device_id()}&select=recording_on"
         if set_to is None:
             r = self.req("GET", path, timeout=20)
         else:
@@ -493,6 +574,7 @@ class Recorder:
         self.started = 0.0
         self.source = ""
         self.name_hint = ""
+        self.uid = ""        # the CRM account this call belongs to
         self.level_mic = 0.0
         self.level_pc = 0.0
         self._p = None
@@ -552,6 +634,7 @@ class Recorder:
             self.started = time.time()
             self.source = source
             self.name_hint = whatsapp_window_name()
+            self.uid = load_state().get("user_id") or ""
             self.save_part()
             self._writer = threading.Thread(target=self._write_loop, daemon=True)
             self._writer.start()
@@ -564,7 +647,7 @@ class Recorder:
         """Who / when of the running call, kept next to the raw audio: used if the recorder dies before the call ends."""
         try:
             Path(str(self._base) + ".part").write_text(json.dumps(
-                {"source": self.source, "name_hint": self.name_hint, "started": self.started}), encoding="utf-8")
+                {"source": self.source, "name_hint": self.name_hint, "started": self.started, "uid": self.uid}), encoding="utf-8")
         except Exception as e:
             log("part file: " + repr(e))
 
@@ -599,19 +682,19 @@ class Recorder:
         if self._p:
             self._p.terminate(); self._p = None
         # if this fails (disk full ...), the raw files stay and recover_unfinished() tries again after a restart
-        return save_recording(self._base, ".raw", time.time() - self.started, self.source, self.name_hint, self.started)
+        return save_recording(self._base, ".raw", time.time() - self.started, self.source, self.name_hint, self.started, self.uid)
 
 
-def save_recording(base: Path, ext: str, secs: float, source: str, name_hint: str, started: float) -> dict | None:
+def save_recording(base: Path, ext: str, secs: float, source: str, name_hint: str, started: float, uid: str = "") -> dict | None:
     """Raw mic + computer sound -> stereo OGG + queue entry. The raw files go only after that worked."""
     mic_f, pc_f = Path(str(base) + ".mic" + ext), Path(str(base) + ".pc" + ext)
-    meta = _mix(base, mic_f, pc_f, secs, source, name_hint, started)
+    meta = _mix(base, mic_f, pc_f, secs, source, name_hint, started, uid)
     for f in (mic_f, pc_f, Path(str(base) + ".part")):
         f.unlink(missing_ok=True)
     return meta
 
 
-def _mix(base: Path, mic_f: Path, pc_f: Path, secs: float, source: str, name_hint: str, started: float) -> dict | None:
+def _mix(base: Path, mic_f: Path, pc_f: Path, secs: float, source: str, name_hint: str, started: float, uid: str) -> dict | None:
     if secs < MIN_CALL_SEC:
         log(f"Too short ({int(secs)}s), not saved")
         return None
@@ -644,7 +727,7 @@ def _mix(base: Path, mic_f: Path, pc_f: Path, secs: float, source: str, name_hin
         log("One-sided audio (voice note?), not saved")
         return None
     meta = {"file": out.name, "source": source, "name_hint": name_hint, "seconds": int(secs),
-            "recorded_at": datetime.fromtimestamp(started, timezone.utc).isoformat(), "attempts": 0, "next_try": 0}
+            "recorded_at": datetime.fromtimestamp(started, timezone.utc).isoformat(), "attempts": 0, "next_try": 0, "uid": uid}
     Path(str(base) + ".json").write_text(json.dumps(meta), encoding="utf-8")
     log(f"Saved {out.name} ({int(secs)}s)")
     return meta
@@ -680,7 +763,7 @@ def recover_unfinished():
                 x.touch()      # one side can be missing
             secs = max(mic.stat().st_size, pc.stat().st_size) / 2 / RATE
             log(f"Unfinished recording found: {base.name} ({int(secs)}s)")
-            save_recording(base, ".rec", secs, p.get("source", ""), p.get("name_hint", ""), started)
+            save_recording(base, ".rec", secs, p.get("source", ""), p.get("name_hint", ""), started, p.get("uid", ""))
         except Exception as e:
             log(f"recover {base.name}: " + repr(e))
 
@@ -768,6 +851,8 @@ class Engine:
                     if self.rec.active and not self.manual:
                         self._finish()
                     self._set("FollowFK is paused by the admin"); time.sleep(5); continue
+                if self.rec.active and not self.manual and self.rec.uid and self.rec.uid != st.get("user_id"):
+                    self._finish()     # another account was switched on: this part stays with the old one
                 if st.get("paused"):
                     if self.rec.active and not self.manual:
                         self._finish()
@@ -824,18 +909,55 @@ class Engine:
         recover_unfinished()
         while not self._stop.is_set():
             try:
+                self._sync_accounts()
                 if cloud.logged_in():
                     self._sync_switch()
-                if cloud.logged_in() and self.service_on:
+                if self.service_on and (cloud.logged_in() or load_state().get("others")):
                     for meta_f in self.pending():
                         self._upload_one(meta_f)
                     if time.time() - last_beat > 300:  # the CRM shows "PC recorder on" from this
-                        self._beat(); last_beat = time.time()
+                        if cloud.logged_in():
+                            self._beat()
+                        for uid in load_state().get("others", {}):
+                            self._beat_other(cloud.of(uid))
+                        last_beat = time.time()
             except Exception as e:
                 log("upload loop: " + repr(e))
             self.ui_update()
             self._wake.wait(20)
             self._wake.clear()
+
+    def _sync_accounts(self):
+        """More than one CRM account on this PC: the one whose recording is turned on in its CRM gets the calls."""
+        for uid in list(load_state().get("others", {})):
+            acc = cloud.of(uid)
+            if acc is cloud or not acc.logged_in():
+                continue
+            try:
+                if uid in load_state().get("demote", []):
+                    self._beat_other(acc)           # makes sure this PC is in that account's list
+                    if acc.recording_switch(False) is not None:
+                        change_state(lambda s, u=uid: s.update(demote=[x for x in s.get("demote", []) if x != u]))
+                elif acc.recording_switch():
+                    self.use(uid)
+                    return
+            except Exception as e:
+                log("accounts: " + repr(e))
+
+    def use(self, uid: str):
+        use_account(uid)
+        log("Calls now go to " + (load_state().get("email") or "another account"))
+        self._wake.set()
+
+    def _beat_other(self, acc: Cloud):
+        try:
+            if acc is not cloud and acc.logged_in():
+                has_mic, has_loop = self._dev or (True, True)
+                acc.heartbeat({"mic": has_mic, "loopback": has_loop, "autostart": autostart_enabled(), "queue": 0,
+                               "browsers": load_state().get("browsers", True), "paused": True, "switch": True,
+                               "live": {"state": "idle"}}, acc._creds().get("last_upload"), "")
+        except Exception as e:
+            log("heartbeat (other account): " + repr(e))
 
     def _sync_switch(self):
         """The switch in this window and the one in the CRM are the same switch: the last change wins."""
@@ -863,18 +985,21 @@ class Engine:
         audio = QUEUE_DIR / meta["file"]
         if not audio.exists():
             meta_f.unlink(missing_ok=True); return
-        uid = load_state().get("user_id")
+        uid = meta.get("uid") or load_state().get("user_id")
+        acc = cloud.of(uid)
+        if not acc.logged_in():
+            return                     # waits until that account logs in again: never into somebody else's CRM
         path = f"{uid}/pc/{meta['recorded_at'][:7]}/{device_id()[:8]}_{audio.name}"
         try:
-            cloud.upload(audio, path, "audio/ogg")
-            cloud.add_job({
+            acc.upload(audio, path, "audio/ogg")
+            acc.add_job({
                 "source": "pc", "device_id": device_id(), "file_key": f"pc_{device_id()[:8]}_{audio.name}",
                 "audio_path": path, "file_name": audio.name, "mime": "audio/ogg", "size_bytes": audio.stat().st_size,
                 "duration_sec": meta["seconds"], "recorded_at": meta["recorded_at"], "mode": "pc",
                 "name_hint": meta.get("name_hint", "")[:80], "phone_hint": "", "app": meta.get("source", "")[:40],
             })
             audio.unlink(missing_ok=True); meta_f.unlink(missing_ok=True)
-            save_state(last_upload=time.time())
+            acc._put(uid, last_upload=time.time())
             self.last_error = ""
             log(f"Uploaded {audio.name}")
             self._live("processing", file_key=f"pc_{device_id()[:8]}_{audio.name}", who=meta.get("name_hint", ""))
@@ -1094,7 +1219,7 @@ class App:
     def __init__(self, background: bool, srv: socket.socket):
         self.root = tk.Tk()
         self.root.title(APP_NAME)
-        self.root.geometry("440x520")
+        self.root.geometry("440x620")
         self.root.minsize(400, 460)
         self.root.configure(bg=self.BG)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
@@ -1152,14 +1277,15 @@ class App:
         else:
             self.login()
 
-    def login(self):
+    def login(self, add: bool = False):
         f = self.clear()
         self.__dict__.pop("st_title", None)   # else refresh() draws this page again every second and wipes the password
-        self.label(f, "FollowFK Recorder", 18, bold=True)
-        self.label(f, "Log in with your FollowFK CRM account. Every call on this PC is then recorded by itself and its notes appear in your CRM.", 10, self.MUTED).pack(pady=(4, 16))
+        self.label(f, "Add another account" if add else "FollowFK Recorder", 18, bold=True)
+        self.label(f, "Log in once with the other CRM account. After that you only turn recording on in the CRM that should get the calls: the other account turns off by itself."
+                   if add else "Log in with your FollowFK CRM account. Every call on this PC is then recorded by itself and its notes appear in your CRM.", 10, self.MUTED).pack(pady=(4, 16))
         self.label(f, "Email", 9, self.MUTED)
         email = ttk.Entry(f, font=("Segoe UI", 11)); email.pack(fill="x", pady=(2, 10), ipady=4)
-        email.insert(0, load_state().get("email", ""))
+        email.insert(0, "" if add else load_state().get("email") or "")
         self.label(f, "Password", 9, self.MUTED)
         pw = ttk.Entry(f, font=("Segoe UI", 11), show="•"); pw.pack(fill="x", pady=(2, 12), ipady=4)
         msg = self.label(f, "", 9, self.RED)
@@ -1172,7 +1298,10 @@ class App:
                 set_autostart(True)
                 log("Logged in as " + email.get().strip())
                 threading.Thread(target=self.engine._beat, daemon=True).start()
+                self.engine._wake.set()
                 self.render()
+                if add:
+                    return
                 from tkinter import messagebox
                 messagebox.showinfo(APP_NAME, "Done! The recorder now works quietly in the background and starts with Windows.\n\n"
                                     "During a call your FollowFK CRM shows \"Recording…\", and the AI notes open there by themselves.")
@@ -1183,11 +1312,15 @@ class App:
 
         pw.bind("<Return>", lambda e: go())
         self.button(f, "Log in", go, primary=True)
+        if add:
+            self.button(f, "Back", self.render)
+            return
         link = self.label(f, "No account? Create one free on the website", 9, self.PRIMARY, cursor="hand2")
         link.bind("<Button-1>", lambda e: os.startfile(WEB_APP))
 
     def home(self):
         f = self.clear()
+        self._shown = self._accounts()
         self.label(f, "FollowFK Recorder", 16, bold=True)
         self.label(f, f"{load_state().get('email', '')} · v{VERSION}", 9, self.MUTED)
         card = tk.Frame(f, bg="#ffffff", padx=16, pady=14, highlightthickness=1, highlightbackground="#e7e6ef")
@@ -1196,7 +1329,19 @@ class App:
         self.st_text = self.label(card, "", 9, self.MUTED)
         self.rec_btn = self.button(f, "Record now (manual)", self.engine.toggle_manual, primary=True)
 
-        opts = tk.Frame(f, bg=self.BG); opts.pack(fill="x", pady=(8, 4))
+        box = tk.Frame(f, bg=self.BG); box.pack(fill="x", pady=(8, 0))
+        others = load_state().get("others", {})
+        if others:
+            self.label(box, f"Calls go to: {load_state().get('email', '')}", 9, bold=True)
+        for uid, o in others.items():
+            row = tk.Frame(box, bg=self.BG); row.pack(fill="x", pady=1)
+            tk.Label(row, text=o.get("email", "") + ("" if o.get("refresh") else " (log in again)"), bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9), anchor="w").pack(side="left")
+            if o.get("refresh"):
+                tk.Button(row, text="Use this", command=lambda u=uid: self.engine.use(u), relief="flat", bg="#ffffff", padx=8).pack(side="right")
+        tk.Button(box, text="+ Add another CRM account", command=lambda: self.login(add=True), relief="flat", bg=self.BG, fg=self.PRIMARY,
+                  cursor="hand2", font=("Segoe UI", 9), anchor="w", bd=0).pack(anchor="w")
+
+        opts = tk.Frame(f, bg=self.BG); opts.pack(fill="x", pady=(4, 4))
         self.v_auto = tk.BooleanVar(value=autostart_enabled())
         self.v_pause = tk.BooleanVar(value=not load_state().get("paused", False))
         self.v_browser = tk.BooleanVar(value=load_state().get("browsers", True))
@@ -1220,14 +1365,26 @@ class App:
 
     def logout(self):
         cloud.sign_out()
-        set_autostart(False)
+        rest = [u for u, o in load_state().get("others", {}).items() if o.get("refresh")]
+        if rest:                       # the other account stays, with recording off until it is turned on
+            use_account(rest[0])
+            save_state(paused=True)
+        else:
+            set_autostart(False)
         self.render()
+
+    @staticmethod
+    def _accounts():
+        s = load_state()
+        return s.get("user_id"), sorted((u, bool(o.get("refresh"))) for u, o in s.get("others", {}).items())
 
     def refresh(self):
         if not cloud.logged_in() or not hasattr(self, "st_title") or not self.st_title.winfo_exists():
             if not cloud.logged_in() and self.frame and hasattr(self, "st_title"):
                 self.show()   # the login ended: ask for it, calls are not recorded until then
             return
+        if self._shown != self._accounts():     # switched to another account in the CRM
+            self.home(); return
         e = self.engine
         if self.v_pause.get() == bool(load_state().get("paused")):   # switched in the CRM
             self.v_pause.set(not self.v_pause.get())

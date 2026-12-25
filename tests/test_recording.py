@@ -50,7 +50,7 @@ for n,apps,w in (("stale Zoom entry, mic free",[],None),("Zoom really in a meeti
     r.apps_recording_now=lambda a=apps:a; ok("detect: "+n,r.call_app_using_mic(True)==w)
 # engine loop: Zoom ends -> finish; stale registry must not keep it going
 class FR:
-    active=False;started=0;name_hint="";source=""
+    active=False;started=0;name_hint="";source="";uid=""
     def start(s,x): s.active=True;s.started=time.time();s.source=x;log_.append("start")
     def stop(s): s.active=False;log_.append("stop")
     def save_part(s): pass

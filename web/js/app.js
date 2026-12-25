@@ -816,6 +816,7 @@ function viewApps() {
     <div class="card">
       <div class="card-h"><h3>Your recorders</h3><span class="spacer"></span><span class="tiny muted">Automatic recording: turn each PC / phone on or off here</span></div>
       <div class="list" id="recorderList">${state.devices.map((d) => deviceCard(d)).join("") || `<div class="empty"><strong>No recorder connected yet</strong><span class="tiny">Install the Android app or the Windows recorder and log in.</span></div>`}</div>
+      <p class="tiny muted" style="margin:0;padding:10px 16px 14px"><strong>Two CRM accounts on one PC?</strong> Open <em>FollowFK Recorder</em> from the Start menu and press <em>+ Add another CRM account</em> once. After that, turn recording on in the CRM that should get the calls: the other one turns off by itself.</p>
     </div>`;
   return `
     <div class="page-head"><div><div class="eyebrow">Record every call automatically</div><h2>Apps &amp; recorders</h2></div></div>

@@ -20,7 +20,7 @@ r.requests.post=real
 r._call_app_registry=lambda b:None; r.call_window_title=lambda:""; r.cloud.app_config=lambda:{}; r.check_for_update=lambda:False; r.autostart_enabled=lambda:False
 apps=["zoom.exe"]; r.apps_recording_now=lambda:list(apps); ev=[]
 class FR:
-    active=False;started=0;name_hint="";source="";level_mic=0
+    active=False;started=0;name_hint="";source="";uid="";level_mic=0
     def start(s,x): s.active=True;s.started=time.time();s.source=x;ev.append("start")
     def stop(s): s.active=False;ev.append("stop")
     def save_part(s): pass
