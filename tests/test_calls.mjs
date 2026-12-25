@@ -21,6 +21,33 @@ const h = m.readHeard("TYPE: zoom\n[00:01] Me: Salam\n[00:03] **Client:** Walaik
 ok("a stuck model's repeats are dropped", m.readHeard("Me: a\n" + "Client: haan ji\n".repeat(50)).text.split("\n").length < 6);
 ok("missing facts are found", m.missingFacts(["Client: Age 32", "Consultant: fee 5 Lakh PKR", "Client: IELTS 7.0", "Client: owns apartment near Lahore canal", "Client: Name is Ali"], "Age: 32\nIELTS 7").join("|") === "Consultant: fee 5 Lakh PKR|Client: owns apartment near Lahore canal");
 ok("call me in a little while = the same day", /thori der baad.*45 minutes after the call/.test(m.buildPrompt({ mode: "pc", me: "A", tz: "Asia/Karachi", slots: [] })));
+const ch = (w, x = "") => m.modelChain(x, w);
+ok("the work is shared: every kind starts with another model", new Set(["listen", "notes", "agent", "small"].map((w) => ch(w)[0])).size === 4);
+ok("strong work ends with the light models", ["notes", "agent", "small"].every((w) => /-lite$/.test(ch(w).at(-1)) && !/-lite$/.test(ch(w)[0]) && ch(w).length > 5));
+ok("retired names count as recommended, the light choice stays first", ch("notes", "gemini-3.5-flash").join() === ch("notes").join() && ch("notes", "gemini-3.5-flash-lite")[0] === "gemini-3.5-flash-lite" && m.realModel("gemini-3.7-flash") === "gemini-3.8-flash");
+// a model that is busy, used up, slow or gives rubbish never stops the work (made-up Google)
+{ const real = globalThis.fetch, seen = []; let act = () => 200;
+  globalThis.fetch = async (u, o) => { const name = String(u).match(/models\/([^:]+):/)[1]; seen.push(name); const a = act(name, seen.length);
+    if (a === "slow") return await new Promise((_, no) => { const t = setTimeout(() => no(Object.assign(new Error("timeout"), { name: "TimeoutError" })), 60000); t.unref(); o.signal.addEventListener("abort", () => no(Object.assign(new Error("timeout"), { name: "TimeoutError" }))); });
+    return { ok: a === 200 || a === "bad", status: a === "bad" ? 200 : a, json: async () => (a === 200 ? { candidates: [{ content: { parts: [{ text: JSON.stringify({ by: name }) }] } }] } : a === "bad" ? { candidates: [{ content: { parts: [{ text: "Sorry" }] } }] } : { error: { message: "x" } }) }; };
+  const go = async (f, fast, model) => { seen.length = 0; act = f; const t = Date.now(); let r; try { r = (await m.askGeminiJson("x", { key: "k", model, ...(fast ? { deadline: Date.now() + 40000 } : {}) })).by; } catch (e) { r = e.code; } return { r, n: seen.length, ms: Date.now() - t }; };
+  const A = ch("agent"), Sm = ch("small"); let x = await go((n) => (n === A[0] ? 503 : 200), true); ok("agent: busy model, the next one answers at once", x.r === A[1] && x.ms < 1500);
+  x = await go((n) => (/-lite$/.test(n) ? 200 : 429), true); ok("agent: every strong model used up, the light one answers", x.r === A.find((n) => /-lite$/.test(n)) && x.ms < 1500);
+  x = await go((n) => (n === A[0] ? "bad" : 200), true); ok("agent: unreadable answer, the next one answers", x.r === A[1]);
+  x = await go(() => 429, true); ok("agent: nothing left: 'quota', each model asked once", x.r === "quota" && x.n === A.length); x = await go(() => 403, true); ok("agent: wrong key is told", x.r === "key");
+  x = await go((n) => (n === Sm[0] ? 503 : 200), false); ok("small work: busy model, the next one answers", x.r === Sm[1] && x.ms < 1500);
+  x = await go((n) => (n === A[0] ? "slow" : 200), true); ok("agent: slow model, the next one joins after 12 seconds", x.r === A[1] && x.ms > 11000 && x.ms < 14000);
+  x = await go((n) => (/-lite$/.test(n) ? 200 : "slow"), true); ok("agent: all strong models hang: a light one answers before the deadline", /-lite$/.test(x.r) && x.ms < 30000);
+  globalThis.fetch = real; }
+{ // the notes model never answers (real case, 25 Dec): the next one joins, the call is finished in one run
+  const real = globalThis.fetch, seen = [], stopped = []; let mode = "one"; const N = ch("notes");
+  globalThis.fetch = async (u, o) => { const name = String(u).match(/models\/([^:]+):/)[1], sound = !!JSON.parse(o.body).contents[0].parts[1]; seen.push(name);
+    if (!sound && (mode === "all" || (mode === "one" && name === N[0]))) return await new Promise((_, no) => { const k = wait(() => {}, 60000); o.signal.addEventListener("abort", () => { clearTimeout(k); stopped.push(name); no(Object.assign(new Error("aborted"), { name: "AbortError" })); }); });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: sound ? "TYPE: call\nMe: " + Array.from({ length: 90 }, (_, i) => "lafz" + i).join(" ") : JSON.stringify({ is_meaningful_call: true, recording_type: "call", facts: [], crm_notes: "Age: 30" }) }] } }] })); };
+  const go = async (ms) => { seen.length = stopped.length = 0; const t = Date.now(); let r; try { r = await m.analyzeCall(new Blob([ogg(100)], { type: "audio/ogg" }), { key: "k", mode: "pc", tz: "Asia/Karachi", slots: [], deadline: t + ms }); } catch (e) { r = { err: e.code }; } return { r, ms: Date.now() - t }; };
+  const [x] = await Promise.all([go(60000)]); ok("calls: silent notes model, the next one joins after 25 seconds and the silent one is stopped", x.r.crm_notes === "Age: 30" && x.ms > 24000 && x.ms < 28000 && stopped.includes(N[0]), { ms: x.ms, r: x.r });
+  mode = "all"; const y = await go(20000); ok("calls: all silent: stops before the end of the run and goes on in the next", ["more", "net"].includes(y.r.err) && y.ms < 19500, { ms: y.ms, r: y.r });
+  globalThis.fetch = real; }
 ok("fields without content are not shown", !/not clear|Specified/i.test(m.formatResult({ crm_notes: "Client Profile:\nAge: (not clear)\nEducation: BS\nCity: Not specified" }).crm_notes) && m.formatResult({ crm_notes: "Age: 30 (not clear)" }).crm_notes.includes("Age: 30 (not clear)"));
 // the whole way with fake engines
 let calls, gem, grq; const words = (n, w = "baat") => Array.from({ length: n }, (_, i) => w + i).join(" ");

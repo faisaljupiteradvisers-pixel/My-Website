@@ -34,8 +34,8 @@ const state = {
 
 const QUALITIES = ["Hot", "Good", "Average", "Cold"];
 const GEMINI_MODELS = [
-  ["gemini-3.5-flash", "Gemini 3.5 Flash (recommended)"],
-  ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite (faster, cheaper)"],
+  ["gemini-3.8-flash", "Best free models, shared automatically (recommended)"],
+  ["gemini-3.5-flash-lite", "Only the light model first (faster, less exact)"],
 ];
 const DEFAULT_DRIP = { daily_days: 3, interval_days: 3, interval_repeats: 3, weekly_enabled: true };
 

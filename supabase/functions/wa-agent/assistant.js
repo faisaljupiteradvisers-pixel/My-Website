@@ -131,7 +131,10 @@ RULES
 - "kal isi time" = tomorrow at the time of NOW. Always take the year from the CALENDAR.
 - cannot: every part of the order that you have no field for, in one short Roman Urdu line, never left out silently. You can NOT: see calls with numbers that are not in the CRM (ask him for the number), delete or rename a contact in his phone, see his WhatsApp calls, send files / pictures / voice notes. Else "".
 - PHONE NUMBERS: you only see the last 4 digits. NEVER write a phone number yourself, not even partly: right after a client's name write {#ID} with his client id (example: "Ali Raza {#123}"), the system puts the full number there. Do this whenever you name a client in "answer" or "ask".
-- MEETINGS: an open follow-up marked "meeting" under FOLLOW-UPS BY DAY is a meeting. When he asks for his meetings, never say there is none while one is marked, and never call it "not formal".
+- MEETINGS: an entry marked "meeting" under FOLLOW-UPS BY DAY is a meeting; "office visit" means the client comes to the office, that is NOT a meeting: never call it one. When he asks for his meetings, never say there is none while one is marked, and never call it "not formal".
+- When he STATES or corrects something about a day ("kal Shehryar ke sath meeting hai", "aur bhi thi", "us ke sath meeting nahi hai"), he does not ask for the list again. Look the client up (lookup "client": notes, planned next steps, calls), tell him what was agreed there with day and time, and correct the CRM when he told you what is right. "Meeting nahi, visit hai" = office_visit true.
+- "isko / usko / is number" without a name = the client of your last exchange with him. If there was exactly one, never ask who it is.
+- WORDS FOR DAYS in a message to a client ("today", "tomorrow") are read on the day the message ARRIVES: for a message that goes out on the day of the meeting write "today", with the time when it is known.
 - show "day_plan" with "day": "YYYY-MM-DD" (intent question, answer ""): when he asks which or how many follow-ups or meetings a day has. The system writes the exact list with full numbers.
 - show "waiting" with "show_ids": [client ids] (intent question, answer ""): when he asks which message is prepared, ready or set for a client ("jo message bana kar rakha hai dikhao"). The system shows the real one, or says that none is set.
 - show "notes" with "show_ids": [client ids, at most 5] (intent question, answer ""): when he wants to SEE the CRM notes / details of a client here ("notes yahan likh do", "Ali ke notes dikhao"). The system writes the real, complete notes. For a question about the notes, or a summary, use the "client" lookup instead.
@@ -544,6 +547,82 @@ const POINTS = /\b(in|inko|inhe|inhein|inka|us|usko|uska|uski|uske|usey|usay|use
 // "sab ko", "in sab": the clients come from the list before, their names are not in his words
 const MANY = /\b(sab|sabko|sabhi|saare|sare|tamam|all|everyone)\b/i;
 
+const MORE_ORDER = new Set("save saved initial number contact phone country lead crm notes note client pe par bhai yaar sir acha achha haan han ji naam name kia kiya karein krdein krein hai ha tha austria sweden germany canada australia europe italy france poland norway finland denmark turkey dubai portugal spain belgium hungary".split(" "));
+/** Only words of an order ("isko initial message bhi kar do"), no name in it. */
+export const onlyOrder = (text) => !String(text || "").toLowerCase().split(/[^\p{L}\p{M}\d]+/u).some((w) => w && !ORDER_WORDS.has(w) && !MORE_ORDER.has(w));
+/** Clients whose name (or a word that sounds like it) stands in the text; the place in a saved name does not count. */
+export function mentions(text, clients) {
+  const place = new Set([...place0, ...clients.flatMap((c) => nameWords(c.visa_country))]), w = nameWords(text).filter((x) => x.length > 3 && !ORDER_WORDS.has(x) && !MORE_ORDER.has(x) && !/^(meetings?|kaun|batao|bata|saath|sath|nahi|webinar|office|visit)$/.test(x));
+  return clients.filter((c) => nameWords(c.client_name).some((n) => n.length > 3 && !place.has(n) && w.some((x) => alike(x, n))));
+}
+/** The answer misses what he said: a list for somebody who corrected us, or "not understood" for "isko ...". "" = fine. */
+export function misread(j, said, talk, clients) {
+  const last = talk.length ? talk[talk.length - 1] : null;
+  if (j.show === "day_plan" && !["update", "confirm", "cancel", "undo"].includes(j.intent)) {
+    const who = mentions(said, clients).slice(0, 5);
+    if (who.length || (last && /^\s*(\u{1F4C5}|🤖\s*\u{1F4C5})/u.test(String(last.reply || "")) && quickDay(said) === null))
+      return `SYSTEM: he is not asking for the list again, he tells you that it is incomplete or wrong. ${who.length ? `Look up client ids ${who.map((c) => c.id).join(", ")} (lookup "client") and` : "Look into the latest calls (lookup \"calls\", then \"client\") for agreed meetings and"} say what was agreed, with day and time, and what stands in the CRM.`;
+  }
+  if (j.intent === "update" && saysMore(said, talk)) return "SYSTEM: he orders no change. He says that the list of that day misses something. Change nothing (no updates). Look into the latest calls (lookup \"calls\", then \"client\") for what was agreed for that day and answer with name, day and time.";
+  if (j.intent === "unclear" && !String(j.ask || "").trim() && last && POINTS.test(said)) return "SYSTEM: he means the client of your last exchange under EARLIER IN THIS CHAT. Do the order for that client now.";
+  return "";
+}
+const isDayList = (reply) => /^\s*(\u{1F916}\s*)?\u{1F4C5}/u.test(String(reply || ""));
+/** "ni or bhi thin" after a day's list: he says that something is missing, he does not order any change. */
+export function saysMore(said, talk) {
+  const last = talk.length ? talk[talk.length - 1] : null, t = String(said || "").toLowerCase().trim();
+  return !!last && isDayList(last.reply) && t.split(/\s+/).length <= 8 && /\b(or|aur|aor|baqi|baki|more|kam|adhuri|poori|puri|complete)\b/.test(t) && /\b(thi|thin|thein|theen|tha|the|hain|hai|hen|he|ni|nahi|nai)\b/.test(t) && !/\b(karo|kar|kr|krdo|kardo|bhej\w*|save|delete|hata\w*|badal\w*|message|msg|note)\b/.test(t);
+}
+const DELETE_WORDS = /\b(delete|dlt|del|remove|hata\w*|hta\w*|nikal\w*|nikaal\w*|khatam|khtm|mita\w*|uda\w*|ura do|urra\w*|saaf|drop)\b|\u0688\u06cc\u0644\u06cc\u0679|\u06c1\u0679\u0627|\u0646\u06a9\u0627\u0644|\u062e\u062a\u0645|\u0645\u0679\u0627/i;
+/** What the model must never add by itself: a delete that he did not order, a cut-off number, changes after "aur bhi thi". today = YYYY-MM-DD */
+export function onlyOrdered(j, said, talk, clients, today) {
+  if (j.intent !== "update" || !Array.isArray(j.updates)) return j;
+  const last = talk.length ? talk[talk.length - 1] : {};
+  if (saysMore(said, talk)) {
+    const d = String(last.reply).match(/\*(Aaj|Kal|Parson)\b/i), n = d ? { aaj: 0, kal: 1, parson: 2 }[d[1].toLowerCase()] : null;
+    if (n === null) return { ...j, intent: "unclear", updates: [], ask: "Kis client ki meeting reh gayi hai? Naam likh dein, main us ke notes aur calls dekh leta hun." };
+    return { ...j, intent: "question", show: "", updates: [], answer: `${dayPlan(clients, new Date(Date.parse(`${today}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10), today)}\n\nCRM mein is din ke liye itna hi likha hai. Jo reh gaya ho us ka naam likh dein, main us ke notes aur calls dekh leta hun.` };
+  }
+  const may = DELETE_WORDS.test(`${said} ${last.body || ""}`), stopped = [];
+  const updates = j.updates.map((x) => {
+    if (!x || typeof x !== "object") return x;
+    const u = { ...x };
+    if (u.delete && !may) { u.delete = false; stopped.push(u); }
+    const p = String(u.phone || "").replace(/\D/g, ""); if (u.phone && p.length < 9) u.phone = "";
+    if (typeof u.office_visit === "string") {
+      const v = u.office_visit.trim(), m = v.match(/^(\d{4}-\d\d-\d\d)(?:[ T,]+(\d{1,2}:\d\d\s*[AP]M))?/i);
+      if (m && m[2] && !u.followup) u.followup = { date: m[1], time: m[2].toUpperCase() };
+      u.office_visit = !v || /^(null|none)$/i.test(v) ? null : !/^(false|no|nahi)$/i.test(v);
+    }
+    return u;
+  }).filter((u) => !stopped.includes(u) || Object.entries(u).some(([k, v]) => !["client_id", "said_name", "status"].includes(k) && v !== null && v !== undefined && v !== "" && v !== false));
+  if (!updates.length && stopped.length && !j.settings && !(Array.isArray(j.tasks) && j.tasks.length)) return { ...j, intent: "unclear", updates, ask: String(j.answer || "").trim() && !/delete|hata|nikal/i.test(j.answer) ? j.answer : "Samajh nahi aaya. Client ka naam aur kaam dobara batayein." };
+  // its sentence may still speak of the delete that is not done
+  return { ...j, updates, ...(stopped.length ? { answer: "" } : {}) };
+}
+/** "tomorrow" in a message that is sent on another day than today: it may be wrong when it arrives. */
+export const dayWord = (text) => /\b(today|tomorrow|tonight|yesterday|day after)\b/i.test(String(text || ""));
+
+/** "tomorrow" in a message that leaves on `day` (not today) means the day after for the client: he is told before his yes. "" = fine. */
+export function lateWarning(text, day, today) {
+  if (!day || day === today || !/\b(tomorrow|day after)\b/i.test(String(text || ""))) return "";
+  const n = (x) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${day}T00:00:00Z`).getTime() + x * 86400000);
+  return `\u26a0\ufe0f Message ${n(0)} ko jayega, is liye is mein "tomorrow" ka matlab client ke liye ${n(1)} hoga. Agar yeh theek nahi to likhein "tomorrow ki jagah today".`;
+}
+
+// Shehryar, Sheharyar, Shaharyar, "shehyar": the same name for somebody who asks which clients have it
+const bones = (w) => { const t = w.toLowerCase().replace(/sh/g, "$").replace(/ph/g, "f").replace(/[qc]/g, "k").replace(/w/g, "v").replace(/z/g, "s"); return (/^[aeiouy]/.test(t) ? "a" : "") + t.replace(/[aeiouyh]/g, "").replace(/(.)\1+/g, "$1"); };
+/** "X naam ke kitne clients hain?": every client with that name or one that sounds like it, written by code. "" = he asks something else. */
+export function nameList(text, clients) {
+  const t = String(text || "").trim(), m = t.match(/(?:^|\s)([a-z]{3,})\s+(?:(?:ke|k|ky|kay)\s+)?(?:naam|name|nam)\s+(?:se|sy|say|ke|k|ky|kay|wale|waly|wala)\b/i);
+  if (!m || t.split(/\s+/).length > 14 || !/\b(kitn[aiey]|kaun|kon|koun|list|sab|sare|saare|batao|bata|dikhao)\b/i.test(t) || !/\b(clients?|log|leads?)\b/i.test(t)) return "";
+  if (/\b(messages?|msg|massage|bhej\w*|send|save|delete|follow|meetings?|webinar|call|notes?|karo|krdo|kardo|kar|kr|hata\w*|badal\w*)\b/i.test(t) || /^(is|us|un|in|client|clients|kis|same|mere|apne|poora|pura)$/i.test(m[1])) return "";
+  const place = new Set([...place0, ...clients.flatMap((c) => nameWords(c.visa_country))]), want = m[1], b = bones(want);
+  const hit = clients.filter((c) => nameWords(c.client_name).some((n) => !place.has(n) && (n === want.toLowerCase() || (want.length > 4 && n.length > 4 ? b.length > 1 && bones(n) === b : want.length < 5 && n.length < 5 && alike(n, want.toLowerCase())))));
+  if (!hit.length) return `CRM mein "${want}" ya is se milte naam ka koi client nahi mila.`;
+  return `*"${want}" ya is se milte naam: ${hit.length}*\n${hit.slice(0, 40).map((c) => `\u2022 *${c.client_name}*\n   ${/^\d/.test(c.phone || "") ? `+${c.phone}` : "number nahi hai"}${c.visa_country ? ` | ${c.visa_country}` : ""}${c.status === "Done" ? " | Done" : c.followup_date ? ` | follow-up ${c.followup_date} ${c.followup_time || ""}`.trimEnd() : ""}`).join("\n")}${hit.length > 40 ? `\n\u2026 aur ${hit.length - 40}` : ""}`;
+}
+
 /** The question to ask when the chosen client does not fit the name he said ("" = fits). */
 export function wrongClient(updates, byId, text) {
   if (updates.length > 1 && MANY.test(text)) return "";
@@ -557,6 +636,7 @@ export function wrongClient(updates, byId, text) {
     if (digits.some((d) => String(c.phone || "").endsWith(d.slice(-4)))) continue;
     const said = nameWords(u.said_name);
     const fits = (list) => list.some((w) => own.some((o) => alike(w, o)));
+    if (said.length && fits(said) && POINTS.test(text) && onlyOrder(text)) continue;
     if (said.length ? fits(said) && (!words.length || said.some((w) => words.some((t) => alike(w, t)))) : fits(words) || POINTS.test(text) || !own.length) continue;
     bad.push(`• ${c.client_name}${/^\d/.test(c.phone || "") ? ` (…${c.phone.slice(-4)})` : ""}`);
   }
@@ -585,9 +665,32 @@ export function dayKey(c) {
   const s = String((c && c.followup_date) || "").trim(), m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : s.slice(0, 10);
 }
-/** A meeting: marked as office visit, or the newest line of the notes speaks of one. */
-export const isMeeting = (c) => c.is_office_visit === true || /\b(meetings?|mulaqat|zoom)\b/i.test(String(c.discussion_notes || "").split("\n")[0]);
-const byTime = (a, b) => String(a.followup_at || "").localeCompare(String(b.followup_at || ""));
+const MEETING = /\b(meetings?|mulaqat|zoom)\b/i, VISIT = /\boffice\b.{0,20}\b(visit|aa\w*|come)|\bvisit\b.{0,20}\boffice\b/i;
+const stepKind = (t) => (VISIT.test(t) ? "visit" : MEETING.test(t) ? "meeting" : "");
+/** The newest line of the notes; of a planned step only its title counts, not its explanation. */
+const firstLine = (c) => { const l = String(c.discussion_notes || "").split("\n")[0]; return /^\s*\[Next Step\]/i.test(l) ? l.split(/\s+\u2014\s+/)[0] : l; };
+/** "visit" = he comes to the office, "meeting" = online / by appointment, "" = a normal follow-up. */
+export const kindOf = (c) => (c.is_office_visit === true ? "visit" : stepKind(firstLine(c)));
+export const isMeeting = (c) => kindOf(c) === "meeting";
+const mins = (t) => { const m = String(t || "").match(/^(\d{1,2}):(\d{2})\s*([AP])M/i); return m ? (+m[1] % 12) * 60 + +m[2] + (/p/i.test(m[3]) ? 720 : 0) : 9999; };
+/** "kal ki meetings batao" and nothing else: the CRM answers at once, no AI needed. Any other word (cancel, a name): null. */
+export function onlyDay(text) {
+  const w = String(text || "").toLowerCase().split(/[^\p{L}\p{M}\d]+/u).filter(Boolean);
+  return w.length && w.every((x) => /^(aa?j|kal|parso[n]?|today|tomorrow|ki|ke|ka|ko|kay|k|meetings?|follow|ups?|follow?ups?|bat[ao]o?|bata|do|dikhao|list|aur|or|kya|kia|hain?|kitn[iea]|kaun|kon|si|sa|se|sab|sare|sari|saari|saare|mer[iea]|muj[hy]?e?|mujhe|please|plz)$/.test(x)) ? quickDay(text) : null;
+}
+/** Everything planned with a client: the current follow-up and the later steps agreed on the call (they were not shown before). */
+export function planned(c) {
+  if (c.status === "Done") return [];
+  const out = c.followup_date ? [{ c, date: dayKey(c), time: c.followup_time || "", kind: kindOf(c), action: "" }] : [];
+  for (const s of Array.isArray(c.chained_next_steps) ? c.chained_next_steps : []) {
+    if (!s || !s.date) continue;
+    const x = { c, date: dayKey({ followup_date: s.date }), time: String(s.time || ""), kind: stepKind(String(s.action || "")), action: String(s.action || "").slice(0, 70) };
+    const same = out.find((o) => o.date === x.date && mins(o.time) === mins(x.time));
+    if (same) { same.kind = same.kind || x.kind; same.action = same.action || x.action; } else out.push(x);
+  }
+  return out;
+}
+const byTime = (a, b) => a.date.localeCompare(b.date) || mins(a.time) - mins(b.time);
 
 /** "Aaj ki kitni meetings hain?" -> 0, "kal ke follow-ups batao" -> 1; null = not such a simple question. */
 export function quickDay(text) {
@@ -605,14 +708,14 @@ export function quickDay(text) {
 }
 /** The follow-ups and meetings of one day, written by code: exact, with full numbers. */
 export function dayPlan(clients, date, today) {
-  const l = clients.filter((c) => c.status !== "Done" && dayKey(c) === date).sort(byTime), done = clients.filter((c) => c.status === "Done" && dayKey(c) === date).length;
+  const l = clients.flatMap(planned).filter((x) => x.date === date).sort(byTime), done = clients.filter((c) => c.status === "Done" && dayKey(c) === date).length;
   const off = Math.round((Date.parse(date) - Date.parse(today)) / 86400000), name = { 0: "Aaj", 1: "Kal", 2: "Parson" }[off];
   const head = `\u{1F4C5} *${name ? `${name}, ` : ""}${new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${date}T00:00:00Z`))}*`;
-  const row = (c) => `\u2022 ${c.followup_time || "?"} - *${c.client_name}*\n   ${/^\d/.test(c.phone || "") ? `+${c.phone}` : "number nahi hai"}${c.visa_country ? ` | ${c.visa_country}` : ""}`;
-  const meet = l.filter(isMeeting), rest = l.filter((c) => !isMeeting(c));
+  const row = ({ c, time, action }) => `\u2022 ${time || "?"} - *${c.client_name}*\n   ${/^\d/.test(c.phone || "") ? `+${c.phone}` : "number nahi hai"}${c.visa_country ? ` | ${c.visa_country}` : ""}${action ? `\n   _${action}_` : ""}`;
+  const meet = l.filter((x) => x.kind === "meeting"), visit = l.filter((x) => x.kind === "visit"), rest = l.filter((x) => !x.kind);
   const part = (title, x) => `*${title}: ${x.length}*${x.length ? `\n${x.slice(0, 40).map(row).join("\n")}${x.length > 40 ? `\n\u2026 aur ${x.length - 40}` : ""}` : ""}`;
   const late = off === 0 ? clients.filter((c) => c.status !== "Done" && c.followup_date && dayKey(c) < today).length : 0;
-  return [head, part("Meetings", meet), part("Follow-ups", rest), [done ? `Done ho chuke: ${done}` : "", late ? `Pichle dinon ke abhi tak khule: ${late}` : ""].filter(Boolean).join("\n")].filter(Boolean).join("\n\n");
+  return [head, part("Meetings", meet), visit.length ? part("Office visits", visit) : "", part("Follow-ups", rest), [done ? `Done ho chuke: ${done}` : "", late ? `Pichle dinon ke abhi tak khule: ${late}` : ""].filter(Boolean).join("\n")].filter(Boolean).join("\n\n");
 }
 /** Client numbers are written by code only: {#12}, "\u20261234" and numbers the model made up become the real, full number. */
 export function fullNumbers(text, clients) {
@@ -640,12 +743,12 @@ export const uniqueMemory = (list) => list.filter((m, i) => !list.slice(i + 1).s
 export function followupDays(clients, today) {
   const plus = (n) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
   const open = clients.filter((c) => c.followup_date && c.status !== "Done").sort((a, b) => String(a.followup_at || "").localeCompare(String(b.followup_at || "")));
-  const names = (l) => l.slice(0, 60).map((c) => `${c.client_name} {#${c.id}} ${c.followup_time || ""}${isMeeting(c) ? " (meeting)" : ""}`.trim()).join("; ");
+  const names = (l) => l.slice(0, 60).map((x) => `${x.c.client_name} {#${x.c.id}} ${x.time}${x.kind ? ` (${x.kind === "visit" ? "office visit" : "meeting"})` : ""}${x.action ? ` [${x.action}]` : ""}`.trim()).join("; "), all = clients.flatMap(planned).sort(byTime);
   const late = open.filter((c) => dayKey(c) < today);
   const out = [`Before today, still open: ${late.length}`];
   for (let i = 0; i < 8; i++) {
     const d = plus(i), on = (c) => dayKey(c) === d;
-    const l = open.filter(on), done = clients.filter((c) => c.status === "Done" && on(c)).length;
+    const l = all.filter((x) => x.date === d), done = clients.filter((c) => c.status === "Done" && on(c)).length;
     out.push(`${d}${i === 0 ? " (today)" : i === 1 ? " (tomorrow)" : ""}: ${l.length} open${done ? `, ${done} done` : ""}${l.length ? ` = ${names(l)}` : ""}`);
   }
   return out.join("\n");

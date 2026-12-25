@@ -14,9 +14,9 @@
 //  - nothing goes to a client who wrote or was messaged in the last 20 hours; a reply cancels anything queued
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { askGeminiJson, transcribeGroq, DEFAULT_MODEL, normalizePhone, zonedToDate } from "./ai-core.js";
+import { askGeminiJson, transcribeGroq, realModel, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
-import { numbersBefore, asksReady, readyText, namedIn, askMiddle, pastedInitial, bareNumbers, checkNew, frameAll, frameMessage, initialTitle, readInitials, chatHistory, gapMin, notesText, notesToSelf, NOTES_MAX, sameName, repeatDays, thinkAgain, twinNote, splitOrder, cleanInitial, prepareNew, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
+import { onlyDay, onlyOrdered, lateWarning, nameList, misread, dayWord, numbersBefore, asksReady, readyText, namedIn, askMiddle, pastedInitial, bareNumbers, checkNew, frameAll, frameMessage, initialTitle, readInitials, chatHistory, gapMin, notesText, notesToSelf, NOTES_MAX, sameName, repeatDays, thinkAgain, twinNote, splitOrder, cleanInitial, prepareNew, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -672,9 +672,12 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
         if (r.error) p.problems.push(`Phone mein save nahi hua (${r.error.message})`);
         else {
           changes.push({ type: "row_added", table: "phone_contacts", id: r.data.id, name });
-          const { data: ph } = await db.from("devices").select("setup").eq("user_id", uid).eq("platform", "android").order("last_seen_at", { ascending: false }).limit(1);
-          if ((ph?.[0]?.setup as Record<string, unknown> | undefined)?.contacts === true) p.lines.push(`👤 Phone app isay thori der mein "${name}" ke naam se save karegi`);
-          else p.problems.push(`Phone mein abhi save nahi hoga: FollowFK app 2.5.1 install kar ke Setup mein "Save clients as contacts" Allow karein. Phir "${name}" khud save ho jayega`);
+          const { data: ph } = await db.from("devices").select("setup,last_seen_at").eq("user_id", uid).eq("platform", "android").order("last_seen_at", { ascending: false }).limit(1);
+          if ((ph?.[0]?.setup as Record<string, unknown> | undefined)?.contacts === true) {
+            const off = Math.round((Date.now() - new Date(ph![0].last_seen_at).getTime()) / 3600_000);
+            if (off >= 1) p.problems.push(`"${name}" phone mein abhi save nahi hua: FollowFK app ${off} ghante se band hai. Phone par app kholein, phir khud save ho jayega`);
+            else p.lines.push(`👤 Phone app isay thori der mein "${name}" ke naam se save karegi`);
+          } else p.problems.push(`Phone mein abhi save nahi hoga: FollowFK app 2.5.1 install kar ke Setup mein "Save clients as contacts" Allow karein. Phir "${name}" khud save ho jayega`);
         }
       }
     }
@@ -867,7 +870,7 @@ async function groqSearch(key: string, q: string) {
 
 async function webSearch(ai: Ai, q: string) {
   if (ai.groq) { try { return await groqSearch(ai.groq, q); } catch (e) { console.error("groq search", (e as Error).message); } }
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ai.model || DEFAULT_MODEL)}:generateContent`, {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(realModel(ai.model))}:generateContent`, {
     method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": ai.key }, signal: AbortSignal.timeout(25_000),
     body: JSON.stringify({ contents: [{ parts: [{ text: `Search the web and answer briefly with facts, dates and the source names. Prefer official government pages. If the rule differs by category or permit type, give every category with its own number. Today is ${new Date().toISOString().slice(0, 10)}. Question: ${q}` }] }], tools: [{ google_search: {} }] }),
   });
@@ -966,6 +969,26 @@ async function look(uid: string, ai: Ai, x: Record<string, any>, clients: Full[]
   return `unknown tool ${x.tool}`;
 }
 
+/** Messages with "today" / "tomorrow" in them that leave on another day than today. */
+function lateOnes(updates: unknown, byId: Map<number, Full>, tz: string) {
+  const today = local(new Date(), tz).date, out: Array<{ u: Record<string, any>; day: string; today: string }> = [];
+  for (const u of (Array.isArray(updates) ? updates : []) as Array<Record<string, any>>) {
+    if (!u?.message || u.message.as_is === true || !dayWord(u.message.text)) continue;
+    const c = byId.get(Number(u.client_id)), t = messageTime(u, c, { tz }) as { how?: string; at?: Date | null };
+    const at = t.at ?? (t.how === "followup" ? (u.followup?.date ? new Date(`${u.followup.date}T12:00:00Z`) : c?.followup_at ? new Date(c.followup_at) : null) : null);
+    if (!at) continue;
+    const day = local(at, tz).date;
+    if (day !== today) out.push({ u, day, today });
+  }
+  return out;
+}
+/** "tomorrow" written into a message that only leaves tomorrow: the model checks the word once more ("" = nothing to check). */
+function lateWords(j: Record<string, any>, byId: Map<number, Full>, tz: string) {
+  const l = j.intent === "update" ? lateOnes(j.updates, byId, tz) : [];
+  return l.length ? `SYSTEM: ${l.slice(0, 5).map(({ u, day, today }) => `the message to client ${u.client_id ?? "(new)"} leaves on ${day}, not today (${today}). For the client who reads it, "today" = ${day} and "tomorrow" = ${addDays(day, 1)}.`).join(" ")} A visit or meeting on the day the message leaves is "today" in it, never "tomorrow". Check the word against the real day of the meeting or visit and give the same full answer again with the right word (and the time, when it is known).` : "";
+}
+const lateNotes = (updates: unknown, byId: Map<number, Full>, tz: string) => [...new Set(lateOnes(updates, byId, tz).map(({ u, day, today }) => lateWarning(u.message.text, day, today) as string).filter(Boolean))];
+
 /** Reads the command with everything around it; the model may look things up several times before it decides. */
 async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base64: string } | null; cmdId: number | null; deadline: number; scheduled?: boolean; test?: { history?: Array<Record<string, any>>; asked?: boolean } }) {
   const uid = s.user_id;
@@ -1004,23 +1027,31 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   let onlyWeb = true; // nothing but the web was looked at
   let pushed = false; // sent back once when it did not act
   let web = ""; // what Google really answered: a source is only shown when it was really searched
-  for (let round = 0; round < 6; round++) {
+  const names = !o.sound && !o.scheduled && !asked ? nameList(o.raw, clients) : "";
+  const plain = !!names || (!o.sound && !o.scheduled && !asked && onlyDay(o.raw) !== null);
+  if (plain) j = { heard: o.raw, intent: "question", answer: names, updates: [] };
+  let kept: Record<string, any> | null = null; // complete, only a word in it had to be checked
+  for (let round = 0; round < 6 && !plain; round++) {
     const left = o.deadline - Date.now();
     const canLook = round < 5 && left > 50_000;
-    j = await askGeminiJson(assistantPrompt({
+    let got1: Record<string, any>;
+    try { got1 = await askGeminiJson(assistantPrompt({
       now: new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, dateStyle: "full", timeStyle: "short" }).format(new Date()),
       calendar: calendar(ai.tz), clients, slots, text, voice: !!sound, processing: !!jb.data?.length, calls, chats,
       history: o.scheduled ? [] : talk, drafts: waiting.map((m) => ({ ...m, when: m.status === "scheduled" && (m.send_at || m.for_followup_at) ? fmtAt(m.send_at || m.for_followup_at!) : "" })), memory: mm.data ?? [], tasks, templates: cleanTemplates(s.templates), initial: cleanInitial(s.initial_messages),
       settings: `${s.enabled ? "ON" : "OFF"}, mode ${s.mode}, max ${s.daily_cap} a day, ${s.start_hour}:00-${s.end_hour}:00, days ${s.work_days} (0 = Sunday), gap ${s.min_gap_min}-${s.max_gap_min} min, reads replies: ${s.agent_enabled}, WhatsApp ${s.conn_state}`,
       pending: asked ? String(asked.reply) : "", details, canLook, scheduled: !!o.scheduled, counts, followups, frame: frameOf(s),
-    }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, quick: !sound && !asked && !nums.length && text.trim().split(/\s+/).length <= 8, deadline: Date.now() + (canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>;
+    }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, quick: !sound && !asked && !nums.length && text.trim().split(/\s+/).length <= 8, deadline: Date.now() + (kept ? Math.min(25_000, Math.max(15_000, left)) : canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>; }
+    catch (e) { if (!kept) throw e; j = kept; break; } // he gets the first answer, with a remark about the word
+    j = got1;
     if (round === 0) heard = String(j.heard || "");
     // a rule or fee must not come from the model's memory
     if (j.intent === "question" && !web && canLook && needsWeb(heard || text)) { j.intent = "lookup"; j.lookup = [{ tool: "web", question: heard || text }]; }
-    const why = pushed || !canLook || o.scheduled ? "" : thinkAgain(j, heard || text, !!asked)
+    const why = pushed || !canLook || o.scheduled ? "" : thinkAgain(j, heard || text, !!asked) || misread(j, heard || text, talk, clients) || lateWords(j, byId, ai.tz)
       || (nums.length && j.intent === "unclear" && /\b(in|inko|inhe|inhein|is|isko|un|unko|usko|sab|sabko|number|numbers|upar)\b/i.test(heard || text) ? "SYSTEM: he means the numbers under NUMBERS HE SENT RIGHT BEFORE THIS COMMAND. Do the order for each of them." : "");
     if (why) {
       pushed = true;
+      if (why.startsWith("SYSTEM: the message to client")) kept = j;
       if (sound && heard) { text = heard; sound = null; }
       details += `\n${why}\n`;
       continue;
@@ -1046,6 +1077,7 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   if (j.intent === "lookup" && String(j.answer || "").trim()) j.intent = "question"; // out of time for more looks: what it knows is the answer
   // today's numbers are written by code, the model only says that he asked for them
   if (j.show === "today_counts" && j.intent === "question" && counts.startsWith("TODAY:\n")) j.answer = `*Aaj ke messages*\n${counts.slice(7).split("\nEXACT COUNTS")[0]}`;
+  j = onlyOrdered(j, heard || text, talk, clients, local(new Date(), ai.tz).date) as Record<string, any>;
   j = notesToSelf(j, byId) as Record<string, any>;
   // what is prepared for a client is read from the list, never from the old chat
   if (!o.scheduled && !["update", "confirm", "cancel", "undo"].includes(j.intent) && (j.show === "waiting" || asksReady(heard || text))) {
@@ -1364,7 +1396,10 @@ async function command(s: S, d: Record<string, any>, own: string) {
       const { data: mine, error } = await db.from("wa_commands").select("body").eq("owner_id", uid).gte("created_at", new Date(Date.now() - 7 * 86400_000).toISOString()).order("id", { ascending: false }).limit(300);
       if (error) throw new Error(error.message);
       const c = checkNew(ups, [heard.body, raw, ...(mine ?? []).map((x) => String(x.body))]);
-      ups = c.updates; notes.push(...c.problems);
+      ups = c.updates;
+      if (!yn) notes.push(...c.problems); // a plain "haan" holds no new number: what the model copied there is not used anyway
+      // he wants every new lead with a name in his phone too, without saying it each time
+      if (!/\bsave\s+(mat|na|nahi|nahin)\b/i.test(`${heard.body} ${raw}`)) for (const u of ups) if (u?.create && String(u.create.name || "").trim() && !/^(lead|unknown)\b/i.test(String(u.create.name))) u.save_contact = true;
     }
     ups = frameAll(ups, frameOf(s)) as Array<Record<string, any>>;
     ups = fillNumber(ups, clients, (last ?? []).map((x) => bareNumber(x.body)));
@@ -1403,6 +1438,7 @@ async function command(s: S, d: Record<string, any>, own: string) {
       // "kal 11 baje" right after our question is about the client of that question
       const same = new Set(((asked?.pending?.updates ?? []) as Array<Record<string, any>>).map((u) => Number(u.client_id)));
       const doubt = wrongClient(ups.filter((u) => !same.has(Number(u.client_id))), byId, latin);
+      notes.push(...lateNotes(ups, byId, ai.tz));
       const c1 = confirmText(ups, set, byId, ai.tz, !!doubt);
       if (c1 && !doubt) {
         // only what goes to a client waits for his yes; the rest is done now
@@ -1588,6 +1624,7 @@ async function tryOut(body: Record<string, any>) {
     ups.splice(0, ups.length, ...(fixed.updates as Array<Record<string, any>>));
     const notes = [...fixed.problems, ...await fillNotes(s.user_id, ups, byId)];
     const extra = cleanExtra(j, { tz: ai.tz });
+    notes.push(...lateNotes(ups, byId, ai.tz));
     return { ms: Date.now() - t0, intent: j.intent, answer: fullNumbers(String(j.answer || ""), clients), ask: j.ask, cannot: j.cannot, updates: ups, extra, notes, confirm: confirmText(ups, null, byId, ai.tz), twins: twinNote(ups, byId) };
   } catch (e) { return { error: (e as Error).message }; }
 }

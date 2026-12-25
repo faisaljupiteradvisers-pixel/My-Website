@@ -3,8 +3,25 @@
 // (Deno), so every recorder (web, phone, PC) gives the same notes.
 // No DOM here: only fetch, Intl and plain JS.
 
-export const DEFAULT_MODEL = "gemini-3.5-flash";
+export const DEFAULT_MODEL = "gemini-3.8-flash"; // what the setting "recommended" means; the work itself is shared, see CHAINS
 export const FALLBACK_MODEL = "gemini-3.5-flash-lite";
+/** Models that Google has retired (they are only forwarded to a newer one) become the current one. */
+export const realModel = (m) => (!m || /^gemini-(3\.5|3\.7)-flash$/.test(m) ? DEFAULT_MODEL : m);
+const LITE = [FALLBACK_MODEL, "gemini-3.1-flash-lite"], isLite = (m) => /-lite$/.test(m);
+/**
+ * A free key gives every strong model only about 20 requests a day, each model on its own. So every kind of work starts
+ * with another model and goes on with the next one when that is used up, busy or slow; the light models come last.
+ * Writing a call down is what the light models do just as completely (compared on real calls, 25 Dec 2026).
+ */
+const CHAINS = {
+  listen: ["gemini-3.1-flash-lite", FALLBACK_MODEL, "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-helium"],
+  again: ["gemini-3-flash-preview", FALLBACK_MODEL, "gemini-3.6-flash", "gemini-3.1-flash-lite"],
+  notes: ["gemini-4-hydrogen", "gemini-helium", "gemini-3.6-flash", DEFAULT_MODEL, "gemini-3-flash-preview", ...LITE],
+  agent: ["gemini-helium", "gemini-3-flash-preview", "gemini-4-hydrogen", "gemini-3.6-flash", DEFAULT_MODEL, ...LITE],
+  small: ["gemini-3.6-flash", DEFAULT_MODEL, "gemini-3-flash-preview", "gemini-4-hydrogen", ...LITE],
+};
+/** Who does this work, in this order. Somebody who chose the light model in the settings keeps it first. */
+export const modelChain = (model, work = "small") => { const m = realModel(model), l = CHAINS[work] || CHAINS.small; return [...new Set(m === DEFAULT_MODEL ? l : isLite(m) ? [m, ...LITE, ...l] : [m, ...l])]; };
 export const INLINE_LIMIT = 15 * 1024 * 1024;
 
 // ---------- phone & time helpers ----------
@@ -344,7 +361,7 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts, temperatur
   });
   let short = compact;
   // The chosen model first; if Google says it is busy / over its limit / too slow, the light model takes over.
-  const models = [...new Set([model || DEFAULT_MODEL, FALLBACK_MODEL])];
+  const models = modelChain(model);
   let lastErr;
   for (const m of models) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -374,6 +391,7 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts, temperatur
       if (r.status === 404) { lastErr = aiError("key", `The Gemini model "${m}" is not available for your key.`); break; }
       if (r.status === 429) { lastErr = aiError("quota", "Your Gemini key's limit is used up for now."); break; }
       lastErr = aiError("net", r.status === 503 ? "Gemini is busy right now (high demand)." : "Gemini error: " + msg);
+      if (r.status === 503) break; // busy: the next model is free
       await new Promise((res) => setTimeout(res, 2500));
     }
   }
@@ -381,19 +399,19 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts, temperatur
 }
 
 /**
- * For a person who waits for the answer (WhatsApp agent): the chosen model starts; if it fails or has not answered
- * after 25 seconds, the light model works on it too and the first good answer wins. Repeated until the deadline.
+ * For a person who waits for the answer (WhatsApp agent): the first model starts; when it fails the next one takes over at
+ * once, and when it has not answered after 12 seconds the next one works on it too: the first good answer wins.
+ * Shortly before the deadline a light model joins, so that there is an answer in any case.
  * The chosen model may think longer ("medium"): orders with several parts were only half understood with "low".
  */
 async function runGeminiFast({ key, model, temperature, deadline, parts, quick: simple = false }) {
-  const main = model || DEFAULT_MODEL;
   const dead = new Set(); // models this key cannot use now (unknown model, limit used up)
   let lastErr = aiError("net", "Gemini took too long to answer.");
   let level = simple ? "low" : "medium"; // quick = a short, simple question
   const ask = async (m) => {
-    const used = m === FALLBACK_MODEL ? "low" : level;
+    const used = isLite(m) ? "low" : level;
     const generationConfig = { responseMimeType: "application/json", temperature, maxOutputTokens: 32768 };
-    if (/^gemini-3/.test(m)) generationConfig.thinkingConfig = { thinkingLevel: used };
+    if (/^gemini-/.test(m)) generationConfig.thinkingConfig = { thinkingLevel: used };
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
@@ -422,16 +440,21 @@ async function runGeminiFast({ key, model, temperature, deadline, parts, quick: 
     }
   };
   for (let round = 0; round < 5 && deadline - Date.now() > 4000; round++) {
-    const models = [...new Set([main, FALLBACK_MODEL])].filter((m) => !dead.has(m));
+    const models = modelChain(model, "agent").filter((m) => !dead.has(m));
     if (!models.length) break;
-    const first = ask(models[0]);
-    const tries = [first];
-    if (models[1]) {
+    const tries = [];
+    while (models.length) {
+      const left = deadline - Date.now(), light = models.findIndex(isLite);
+      if (left < 3000) break;
+      const m = models.splice(left < 20000 && light > 0 ? light : 0, 1)[0];
+      const one = ask(m);
+      one.catch(() => {});
+      tries.push(one);
       let timer;
-      const quick = await Promise.race([first.catch(() => null), new Promise((res) => { timer = setTimeout(() => res(null), 25000); })]);
+      // an answer of any model ends it; this model failed: the next one at once; slow: the next one works beside it
+      const got = await Promise.race([Promise.any(tries).catch(() => null), one.catch(() => null), new Promise((res) => { timer = setTimeout(() => res(null), Math.max(1000, Math.min(12000, left - 18000))); })]);
       clearTimeout(timer);
-      if (quick) return quick;
-      tries.push(ask(models[1]));
+      if (got) return got;
     }
     try { return await Promise.any(tries); } catch (_) { /* all failed */ }
     await new Promise((res) => setTimeout(res, 1500 * (round + 1)));
@@ -446,47 +469,83 @@ export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, tem
   return runGemini({ key, model, timeoutMs, compact: false, temperature, makeParts: () => (audio ? [{ text: prompt }, { inline_data: { mime_type: audio.mime, data: audio.base64 } }] : [{ text: prompt }]) });
 }
 
-/** One Gemini request with retry and the light model as backup; json = parsed object, else plain text. Never runs past the deadline. */
-async function gemini({ key, model, parts, json = false, level = "low", temperature = 0.1, timeoutMs = 75000, deadline }) {
-  let lastErr = aiError("net", "Gemini took too long to answer."), think = true;
-  for (const m of [...new Set([model || DEFAULT_MODEL, FALLBACK_MODEL])]) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+/**
+ * One Gemini request; json = parsed object, else plain text. Never runs past the deadline (error code "more").
+ * A model that fails is followed by the next one at once. One that is silent for `slowMs` is not waited for: the next one
+ * works beside it and the first good answer wins (a strong model sometimes never answers a certain call).
+ */
+async function gemini({ key, model, work = "notes", parts, json = false, level = "low", temperature = 0.1, timeoutMs = 75000, slowMs = 25000, deadline }) {
+  let lastErr = aiError("net", "Gemini took too long to answer."), think = true, over = false;
+  const chain = modelChain(model, work), dead = new Set(), running = new Map(), stops = [];
+  const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+  // answers { value } or { error, stop }: stop = no other model can help
+  const ask = async (m) => {
+    for (let attempt = 0; attempt < 2 && !over; attempt++) {
       const left = deadline - Date.now();
-      if (left < 8000) throw aiError("more", "Not finished yet, it goes on in the next round.");
-      const generationConfig = { temperature, maxOutputTokens: 60000, ...(json ? { responseMimeType: "application/json" } : {}) };
-      if (think && /^gemini-3/.test(m)) generationConfig.thinkingConfig = { thinkingLevel: level };
+      if (left < 8000) return {};
+      const generationConfig = { temperature, maxOutputTokens: 60000, ...(json ? { responseMimeType: "application/json" } : {}) }, withThinking = think && /^gemini-/.test(m);
+      if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: level };
+      const c = new AbortController(), timer = setTimeout(() => c.abort(), Math.min(timeoutMs, left - 3000));
+      stops.push(c);
       let r, j;
       try {
         r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
           method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify({ contents: [{ parts }], generationConfig }), signal: AbortSignal.timeout(Math.min(timeoutMs, left - 3000)),
+          body: JSON.stringify({ contents: [{ parts }], generationConfig }), signal: c.signal,
         });
-        j = await r.json().catch(() => ({}));
+        j = await r.json().catch((e) => { if (c.signal.aborted) throw e; return {}; });
       } catch (e) {
-        const slow = /timeout|abort/i.test(String(e && (e.name || e.message)));
-        lastErr = aiError("net", slow ? "Gemini took too long to answer." : "Could not reach Gemini: " + (e && e.message));
-        if (slow) break;
-        await new Promise((res) => setTimeout(res, 2500));
+        if (over) return {};
+        if (c.signal.aborted || /timeout|abort/i.test(String(e && (e.name || e.message)))) { dead.add(m); return { error: aiError("net", "Gemini took too long to answer.") }; }
+        lastErr = aiError("net", "Could not reach Gemini: " + (e && e.message));
+        await wait(2500);
         continue;
-      }
+      } finally { clearTimeout(timer); }
       if (r.ok) {
         const text = (((j.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || "").join("") || "";
-        if (!json) return text.trim();
-        try { const o = JSON.parse(text.replace(/^```json\s*|\s*```$/g, "")); const x = Array.isArray(o) ? o[0] : o; if (x && typeof x === "object") return x; } catch (_) { /* below */ }
+        if (!json) { if (text.trim()) return { value: text.trim() }; }
+        else try { const o = JSON.parse(text.replace(/^```json\s*|\s*```$/g, "")); const x = Array.isArray(o) ? o[0] : o; if (x && typeof x === "object") return { value: x }; } catch (_) { /* below */ }
         lastErr = aiError("net", "The AI reply could not be read.");
         continue;
       }
       const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
-      if (r.status === 400 && think && /think/i.test(msg)) { think = false; attempt--; continue; }
-      if (r.status === 400 && /audio|file|media|mime|unsupported/i.test(msg) && !/api key/i.test(msg)) throw aiError("audio", "Gemini could not read this audio: " + msg);
-      if (r.status === 400 || r.status === 401 || r.status === 403) throw aiError("key", "Gemini did not accept the request: " + msg);
-      if (r.status === 404) { lastErr = aiError("key", `The Gemini model "${m}" is not available for your key.`); break; }
-      if (r.status === 429) { lastErr = aiError("quota", "Your Gemini key's limit is used up for now."); break; }
+      if (r.status === 400 && withThinking && /think/i.test(msg)) { think = false; attempt--; continue; }
+      if (r.status === 400 && /audio|file|media|mime|unsupported/i.test(msg) && !/api key/i.test(msg)) return { stop: true, error: aiError("audio", "Gemini could not read this audio: " + msg) };
+      if (r.status === 400 || r.status === 401 || r.status === 403) return { stop: true, error: aiError("key", "Gemini did not accept the request: " + msg) };
+      if (r.status === 404) { dead.add(m); return { error: aiError("key", `The Gemini model "${m}" is not available for your key.`) }; }
+      if (r.status === 429) { dead.add(m); return { error: aiError("quota", "Your Gemini key's limit is used up for now.") }; }
       lastErr = aiError("net", r.status === 503 ? "Gemini is busy right now (high demand)." : "Gemini error: " + msg);
-      await new Promise((res) => setTimeout(res, 2500));
+      if (r.status === 503) { await wait(500); return { error: lastErr }; } // busy: the next model is free
+      await wait(2500);
     }
-  }
-  throw lastErr;
+    return {};
+  };
+  const todo = [...chain, ...chain]; // two rounds: a model that was busy gets a second chance
+  try {
+    while (true) {
+      if (deadline - Date.now() < 8000 && !running.size) throw aiError("more", "Not finished yet, it goes on in the next round.");
+      let started = false;
+      while (todo.length && !started && running.size < 3 && deadline - Date.now() >= 8000) {
+        const m = todo.shift();
+        if (dead.has(m) || running.has(m)) continue;
+        running.set(m, ask(m).then((got) => ({ m, got })));
+        started = true;
+      }
+      if (!running.size) break;
+      let timer;
+      const more = todo.some((m) => !dead.has(m) && !running.has(m)) && running.size < 3;
+      const first = await Promise.race([...running.values(), ...(more ? [new Promise((res) => { timer = setTimeout(() => res(null), slowMs); })] : [])]);
+      clearTimeout(timer);
+      if (!first) continue; // slow: the next model joins
+      running.delete(first.m);
+      const { value, error, stop } = first.got;
+      if (value !== undefined) return value;
+      if (error) lastErr = error;
+      if (stop) throw error;
+    }
+    if (deadline - Date.now() < 8000) throw aiError("more", "Not finished yet, it goes on in the next round.");
+    throw lastErr;
+  } finally { over = true; for (const c of stops) c.abort(); }
 }
 
 const countWords = (t) => (String(t || "").replace(/\[[\d:]+\]/g, " ").match(/[\p{L}\p{M}\d]+/gu) || []).length;
@@ -576,7 +635,7 @@ export async function analyzeCall(blob, { key, model, groqKey = "", seconds = 0,
     whole = whole || (b.size > INLINE_LIMIT ? uploadToGemini(b, key) : toBase64(b).then((data) => ({ inline_data: { mime_type: mime, data } })));
     return whole;
   };
-  const listen = async (p, again = "") => readHeard(await gemini({ key, model, deadline: end, level: again ? "medium" : "low", temperature: again ? 0.3 : 0.1, parts: [{ text: listenPrompt(promptOpts, p, again) }, await audioOf(p)] }));
+  const listen = async (p, again = "") => readHeard(await gemini({ key, model, work: again ? "again" : "listen", deadline: end, level: again ? "medium" : "low", temperature: again ? 0.3 : 0.1, parts: [{ text: listenPrompt(promptOpts, p, again) }, await audioOf(p)] }));
 
   const groqDone = groqAll();
   const errs = await pool(list, 3, async (p, i) => { if (!memo.heard[i]) memo.heard[i] = await listen(p); });
@@ -617,7 +676,7 @@ ${heard.some(Boolean) ? `TRANSCRIPT 1 (speakers taken from the sound; the person
   if (lost.length && out.is_meaningful_call !== false) {
     if (deadline && end - Date.now() < 25000 && !memo.late) { memo.late = true; throw aiError("more", "Not finished yet, it goes on in the next round."); } // the check is never skipped for lack of time
     try {
-      const fix = await gemini({ key, model, json: true, deadline: end, timeoutMs: 45000, parts: [{ text: `These CRM notes about a call are incomplete. Add every missing fact at the right place (same headings, same "Label: value" and "•" style, simple English, no client name). Keep all that is there. Never have two lines about the same thing: if a line about it exists in short, write the missing details INTO that line; if the fact is already there in other words, leave it. Return JSON {"crm_notes": "..."}.\n\nNOTES:\n${out.crm_notes}\n\nMISSING FACTS:\n${lost.map((x) => "- " + x).join("\n")}` }] });
+      const fix = await gemini({ key, model, work: "small", json: true, deadline: end, timeoutMs: 45000, slowMs: 15000, parts: [{ text: `These CRM notes about a call are incomplete. Add every missing fact at the right place (same headings, same "Label: value" and "•" style, simple English, no client name). Keep all that is there. Never have two lines about the same thing: if a line about it exists in short, write the missing details INTO that line; if the fact is already there in other words, leave it. Return JSON {"crm_notes": "..."}.\n\nNOTES:\n${out.crm_notes}\n\nMISSING FACTS:\n${lost.map((x) => "- " + x).join("\n")}` }] });
       if (String(fix.crm_notes || "").length > String(out.crm_notes || "").length) out = { ...out, crm_notes: fix.crm_notes };
     } catch (_) { /* the notes stand without it */ }
   }
