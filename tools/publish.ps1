@@ -26,8 +26,8 @@ if (-not (Test-Path $block)) { throw "Missing $block" }
 $hits = git grep --no-index -l -I -E -f $block -- .
 if ($hits) { throw "Personal data or a secret found, not publishing: $hits" }
 git add -A
-if (-not (git status --porcelain)) { "Nothing new to publish."; exit 0 }
-git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message
+# nothing changed = still push: the last upload may have failed after its commit
+if (git status --porcelain) { git -c user.name="FollowFK" -c user.email="followfk@users.noreply.github.com" commit -q -m $Message }
 git push -q origin main
 if ($LASTEXITCODE -ne 0) { throw "git push failed" }
 
