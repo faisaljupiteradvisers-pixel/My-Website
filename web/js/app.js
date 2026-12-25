@@ -167,7 +167,7 @@ function showApp() {
   const trial = $("#trialNote");
   if (p.role !== "admin" && p.status === "trial") {
     const d = daysLeft(p.expires_at);
-    trial.innerHTML = `<b>Free trial</b> · ${d} day${d === 1 ? "" : "s"} left · <a href="#/settings">Pay</a><div class="bar"><span style="width:${Math.max(4, Math.min(100, ((7 - d) / 7) * 100))}%"></span></div>`;
+    trial.innerHTML = `<b>Free trial</b> · ${d} day${d === 1 ? "" : "s"} left · <a href="#/settings/plan">Pay</a><div class="bar"><span style="width:${Math.max(4, Math.min(100, ((7 - d) / 7) * 100))}%"></span></div>`;
     trial.hidden = false;
   } else trial.hidden = true;
 }
@@ -435,8 +435,11 @@ function route() {
   if (fu) state.fuTab = fu[1];
   if (r !== state.route) exitSelect();
   if (!TITLES[r] || ((r === "admin" || r === "whatsapp") && state.profile.role !== "admin")) r = "dashboard";
+  const page0 = r === "settings" ? (location.hash.match(/^#\/settings\/(\w+)/) || [])[1] || "" : "";
+  state.setFromList = state.route === "settings" && !state.setPage && !!page0; // Back then really goes back
+  state.setPage = page0;
   state.route = r;
-  $("#pageTitle").textContent = TITLES[r];
+  $("#pageTitle").textContent = r === "settings" && state.setPage && settingsPageOk(state.setPage) ? SETTINGS_PAGES[state.setPage][2] : TITLES[r];
   $all("[data-route]").forEach((a) => a.classList.toggle("active", a.dataset.route === r));
   render();
   window.scrollTo(0, 0);
@@ -521,7 +524,7 @@ function viewDashboard() {
   return `
     <div class="page-head"><div><div class="eyebrow">${esc(new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: tz }).format(new Date()))}</div><h2>${esc(summary)}</h2></div></div>
     ${!(state.settings && state.settings.gemini_api_key) ? `
-    <a class="notice" href="#/settings">${ico("key", 18)}
+    <a class="notice" href="#/settings/ai">${ico("key", 18)}
       <span style="flex:1"><strong style="font-weight:500">Connect your Gemini key</strong><br><span class="tiny muted">Call notes and automatic follow-up times are written with your own free Gemini key. It takes about a minute.</span></span>
       <span class="btn sm">Set up</span></a>` : ""}
     <div class="stats">
@@ -820,7 +823,7 @@ function viewApps() {
     </div>`;
   return `
     <div class="page-head"><div><div class="eyebrow">Record every call automatically</div><h2>Apps &amp; recorders</h2></div></div>
-    ${hasKey ? "" : `<a class="notice" href="#/settings">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:500">First add your Gemini key</strong><br><span class="tiny muted">Recorders upload your calls; the AI notes are written with your own free Gemini key.</span></span><span class="btn sm">Settings</span></a>`}
+    ${hasKey ? "" : `<a class="notice" href="#/settings/ai">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:500">First add your Gemini key</strong><br><span class="tiny muted">Recorders upload your calls; the AI notes are written with your own free Gemini key.</span></span><span class="btn sm">Settings</span></a>`}
     ${canSwitch() ? recorders : ""}
     <div class="apps-grid">
       <div class="card app-card">
@@ -867,18 +870,155 @@ function viewApps() {
     ${state.jobs.length ? `<div class="card"><div class="card-h"><h3>Recent recordings</h3><span class="spacer"></span><a href="#/calls">Calls ${ico("arrow", 13)}</a></div><div class="list">${state.jobs.slice(0, 15).map(jobRow).join("")}</div></div>` : ""}`;
 }
 
+// Settings: a list like a phone app; every line opens its own page (#/settings/<key>)
+const SETTINGS_PAGES = {
+  profile: ["Account", "user", "Your profile", "Name, business, phone"],
+  plan: ["Account", "check", "Plan & payment", "Your plan and how to pay"],
+  password: ["Account", "shield", "Password", "Change your login password"],
+  ai: ["AI & calls", "key", "AI key", "Gemini key for call notes, Groq key for speed"],
+  workspace: ["AI & calls", "notes", "Name in notes & time zone", "Consultant, company, time zone"],
+  followups: ["Follow-ups", "repeat", "Auto follow-up plan", "Daily, every few days, weekly"],
+  webinars: ["Follow-ups", "chat", "Webinar messages", "One message for each webinar time"],
+  reminders: ["Phone & PC", "bell", "Reminders", "Test the follow-up reminder"],
+  contacts: ["Phone & PC", "users", "Save numbers in my phone", "Clients become phone contacts"],
+  theme: ["App", "palette", "Theme", "Colour, dark mode, sidebar"],
+};
+const settingsPageOk = (k) => Object.hasOwn(SETTINGS_PAGES, k) && !(k === "plan" && state.profile.role === "admin") && !(k === "contacts" && !canSwitch());
+/** Saving numbers in the phone: "ok" | "allow" (permission missing) | "update" (older app) | "none" (no phone yet). */
+function contactsState(devices) {
+  const phones = devices.filter((d) => d.platform === "android");
+  const newer = (v) => { const [a, b, c] = String(v || "").split(".").map(Number); return a > 2 || (a === 2 && (b > 5 || (b === 5 && c >= 1))); };
+  if (!phones.length) return "none";
+  if (phones.some((d) => d.setup && d.setup.contacts === true)) return "ok";
+  return phones.some((d) => newer(d.app_version)) ? "allow" : "update";
+}
+const CONTACTS_BADGE = { ok: ["good", "Working"], allow: ["hot", "Allow needed"], update: ["hot", "App update needed"], none: ["average", "No phone yet"] };
+function contactsPage() {
+  const st = contactsState(state.devices), [cls, label] = CONTACTS_BADGE[st];
+  return `<div class="card">
+      <div class="card-h"><h3>Save numbers in my phone</h3><span class="spacer"></span><span class="badge ${cls}">${label}</span></div>
+      <div class="card-b form">
+        <p class="tiny muted" style="margin:0">When you tell the WhatsApp agent to save a client, the FollowFK app saves the number in this phone, so WhatsApp shows the name. Contacts you already have are never changed.</p>
+        ${st === "ok" ? `<p style="margin:0">${ico("check", 15)} Everything is ready. Nothing to do here.</p>` : `<ol class="tiny steps-list" style="margin:0">
+          ${st === "allow" ? "" : `<li>Download and install app <strong>2.5.1</strong> over the old one. Your login and data stay.<br><a class="btn primary" style="margin-top:6px" href="downloads/FollowFK-2.5.1-test.apk" download>${ico("download", 15)}Download app 2.5.1</a></li>`}
+          <li>Open the <strong>FollowFK</strong> app and tap the <strong>coloured strip at the very top</strong> (it shows the recorder's state and a ›).</li>
+          <li>In the <strong>Setup</strong> list find <strong>Save clients as contacts</strong> and press <strong>Allow</strong>. If it is not in the list yet, close the app, open it again and wait a minute.</li>
+          <li>Clients that are waiting are then saved by themselves.</li>
+        </ol>`}
+      </div>
+    </div>`;
+}
+function settingsStatus(k) {
+  const p = state.profile, s = state.settings || {}, b = (cls, txt) => `<span class="badge ${cls}">${esc(txt)}</span>`;
+  if (k === "ai") return s.gemini_api_key ? b("good", "Key saved") : b("hot", "Key needed");
+  if (k === "plan") return b(p.status === "active" ? "good" : "average", p.status === "active" ? "Active" : p.status === "trial" ? `${Math.max(0, daysLeft(p.expires_at))} days left` : "Blocked");
+  if (k === "contacts") return b(...CONTACTS_BADGE[contactsState(state.devices)]);
+  if (k === "webinars" && state.templates.length) return b("", String(state.templates.length));
+  return "";
+}
+function settingsList() {
+  const p = state.profile, line = (href, icon, title, sub, right = "") => `<a class="set-line" href="${href}"><span class="set-ico">${ico(icon, 18)}</span><span class="grow"><strong>${esc(title)}</strong><span class="tiny muted">${esc(sub)}</span></span>${right}<span class="set-go">${ico("arrow", 15)}</span></a>`;
+  const groups = {};
+  for (const [k, [g, icon, title, sub]] of Object.entries(SETTINGS_PAGES)) if (settingsPageOk(k)) (groups[g] ||= []).push(line(`#/settings/${k}`, icon, title, sub, settingsStatus(k)));
+  groups["Phone & PC"].unshift(line("#/apps", "apps", "Apps & recorders", "Download, recording on / off"));
+  if (p.role === "admin") groups["Follow-ups"].push(line("#/whatsapp", "chat", "WhatsApp agent", "Agent, messages, connection"));
+  return `<div class="set-wrap">
+    <a class="set-me" href="#/settings/profile"><span class="set-face">${esc((p.full_name || p.email || "?").trim()[0].toUpperCase())}</span><span class="grow"><strong>${esc(p.full_name || "Your profile")}</strong><span class="tiny muted">${esc(p.email)}</span></span><span class="set-go">${ico("arrow", 15)}</span></a>
+    ${Object.entries(groups).map(([g, l]) => `<div class="set-group"><div class="set-title">${esc(g)}</div><div class="card set-card">${l.join("")}</div></div>`).join("")}
+    <div class="card set-card"><button type="button" class="set-line set-out" data-action="logout"><span class="set-ico">${ico("logout", 18)}</span><span class="grow"><strong>Log out</strong><span class="tiny muted">Only on this device; recorders keep working</span></span></button></div>
+  </div>`;
+}
 function viewSettings() {
-  const p = state.profile;
-  const s = state.settings || {};
-  const tzs = (Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : [DEFAULT_TZ]);
-  const planText = p.role === "admin" ? "Admin (no expiry)" : `${p.status === "trial" ? "Free trial" : p.status === "active" ? "Active" : "Blocked"} · until ${new Date(p.expires_at).toLocaleDateString("en-GB")}`;
-  const drip = { ...DEFAULT_DRIP, ...(s.drip_strategy || {}) };
-  return `
-    ${p.role === "admin" ? "" : `<div class="card" id="planCard">
-      <div class="card-h">${ico("check", 16)}<h3>Plan &amp; payment</h3><span class="spacer"></span><span class="badge ${p.status === "active" ? "good" : "average"}">${esc(planText)}</span></div>
-      <div class="card-b" id="settingsPay"><div class="empty">Loading…</div></div>
-    </div>`}
-    <div class="card">
+  const k = state.setPage;
+  if (!k || !settingsPageOk(k)) return settingsList();
+  return `<div class="set-wrap"><button type="button" class="set-back" data-action="set-back">${ico("arrow", 16)}Settings</button>${SETTINGS_VIEW[k]()}</div>`;
+}
+const SETTINGS_VIEW = {
+  contacts: contactsPage,
+  reminders: () => `<div class="card"><div class="card-h"><h3>Reminders</h3></div><div class="card-b form">
+      <p class="tiny muted" style="margin:0">Follow-up reminders come on the phone with the FollowFK app, exactly at the follow-up time. The app's own switch: tap the coloured strip at the top of the app → <strong>Actions</strong> → <em>Follow-up reminders on this phone</em>.</p>
+      <div class="row"><button class="btn primary" type="button" data-action="test-local-push">Test a reminder</button><a class="btn" href="#/apps">${ico("apps", 15)}Apps &amp; recorders</a></div>
+    </div></div>`,
+  profile: () => { const p = state.profile, planText = planLabel(p); return `<form class="card" data-form="profile">
+      <div class="card-h"><h3>Your profile</h3></div>
+      <div class="card-b form">
+        <div class="grid2">
+          <label>Full name<input name="full_name" value="${esc(p.full_name)}" required /></label>
+          <label>Business name<input name="business_name" value="${esc(p.business_name)}" /></label>
+        </div>
+        <div class="grid2">
+          <label>Email<input value="${esc(p.email)}" disabled /></label>
+          <label>Phone<input name="phone" value="${esc(p.phone)}" placeholder="03xx xxxxxxx" /></label>
+        </div>
+        <div class="row"><span class="badge">${esc(planText)}</span><span class="spacer"></span><button class="btn primary" type="submit">Save profile</button></div>
+      </div>
+    </form>`; },
+  plan: () => { const p = state.profile, planText = planLabel(p); return `<div class="card" id="planCard">
+  <div class="card-h">${ico("check", 16)}<h3>Plan &amp; payment</h3><span class="spacer"></span><span class="badge ${p.status === "active" ? "good" : "average"}">${esc(planText)}</span></div>
+  <div class="card-b" id="settingsPay"><div class="empty">Loading…</div></div>
+    </div>`; },
+  password: () => `<form class="card" data-form="password">
+      <div class="card-h"><h3>Change password</h3></div>
+      <div class="card-b form">
+        <label>New password<input name="password" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <div class="row"><span class="spacer"></span><button class="btn" type="submit">Update password</button></div>
+      </div>
+    </form>`,
+  ai: () => { const s = state.settings || {}; return `<form class="card" data-form="gemini">
+      <div class="card-h"><h3>AI (Google Gemini)</h3><span class="spacer"></span>
+        ${s.gemini_api_key ? `<span class="badge good">Key saved</span>` : `<span class="badge hot">Key needed</span>`}</div>
+      <div class="card-b form">
+        <p class="tiny muted" style="margin:0">Your call notes, AI assessment and follow-up times are made with <strong>your own</strong> free Gemini key.</p>
+        <ol class="tiny" style="margin:0;padding-left:18px;display:grid;gap:4px">
+          <li>Open <strong>aistudio.google.com/apikey</strong> and log in with your Gmail.</li>
+          <li>Click <strong>Create API key</strong> → copy the whole key.</li>
+          <li>Paste below → <strong>Test key</strong> → <strong>Save</strong>.</li>
+        </ol>
+        <label>Gemini API key<input name="gemini_api_key" id="geminiKey" type="password" value="${esc(s.gemini_api_key)}" autocomplete="off" spellcheck="false" placeholder="Paste your Gemini API key" /></label>
+        <label>Model<select name="gemini_model" id="geminiModel">
+          ${GEMINI_MODELS.map(([id, label]) => `<option value="${id}" ${(s.gemini_model || GEMINI_MODELS[0][0]) === id ? "selected" : ""}>${esc(label)}</option>`).join("")}
+        </select></label>
+        <label>Groq API key (free, for fast transcription — optional) ${s.groq_api_key ? `<span class="badge good">Key saved</span>` : `<span class="badge">Optional</span>`}<input name="groq_api_key" id="groqKey" type="password" value="${esc(s.groq_api_key || "")}" autocomplete="off" spellcheck="false" placeholder="Paste your Groq API key (gsk_...)" /></label>
+        <p class="tiny muted" style="margin:0">Makes recordings turn into text much faster. Get a free key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>. Leave empty to use Gemini only.</p>
+        <div class="row">
+          <button class="btn" type="button" data-action="toggle-key">Show</button>
+          <button class="btn" type="button" data-action="test-gemini">Test key</button>
+          <span class="spacer"></span><button class="btn primary" type="submit">Save</button>
+        </div>
+        <p class="tiny muted" style="margin:0" id="geminiStatus"></p>
+      </div>
+    </form>`; },
+  workspace: () => { const s = state.settings || {}, tzs = (Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : [DEFAULT_TZ]); return `<form class="card" data-form="workspace">
+      <div class="card-h"><h3>Workspace &amp; AI</h3></div>
+      <div class="card-b form">
+        <div class="grid2">
+          <label>Consultant name (used in AI notes)<input name="consultant_name" value="${esc(s.consultant_name)}" placeholder="e.g. Ali" /></label>
+          <label>Company name<input name="company_name" value="${esc(s.company_name)}" placeholder="e.g. ABC Consultants" /></label>
+        </div>
+        <label>Time zone<select name="timezone">${tzs.map((t) => `<option ${t === (s.timezone || DEFAULT_TZ) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+        <div class="row"><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>
+      </div>
+    </form>`; },
+  followups: () => { const drip = { ...DEFAULT_DRIP, ...((state.settings || {}).drip_strategy || {}) }; return `<form class="card" data-form="drip">
+      <div class="card-h"><h3>Auto follow-up plan</h3></div>
+      <div class="card-b form">
+        <p class="tiny muted" style="margin:0">Used by “Start auto follow-ups” on a client: daily first, then every few days, then weekly until you stop it.</p>
+        <div class="grid3">
+          <label>Daily follow-ups<input name="daily_days" type="number" min="0" max="14" value="${drip.daily_days}" /></label>
+          <label>Then every (days)<input name="interval_days" type="number" min="1" max="14" value="${drip.interval_days}" /></label>
+          <label>… how many times<input name="interval_repeats" type="number" min="0" max="10" value="${drip.interval_repeats}" /></label>
+        </div>
+        <label class="row" style="color:var(--text)"><input type="checkbox" name="weekly_enabled" style="width:auto" ${drip.weekly_enabled ? "checked" : ""} /> Then weekly until stopped</label>
+        <div class="row"><span class="spacer"></span><button class="btn primary" type="submit">Save plan</button></div>
+      </div>
+    </form>`; },
+  webinars: () => `<div class="card">
+          <div class="card-h"><h3>Webinar messages</h3><span class="spacer"></span><button class="btn sm" type="button" data-action="add-template">+ Add slot</button></div>
+          <div class="card-b form" id="templateList">
+            ${state.templates.map(templateEditor).join("") || `<p class="tiny muted" style="margin:0">No webinar messages yet. Add one per webinar time (e.g. 7:00 PM). It is sent exactly as written.</p>`}
+          </div>
+        </div>`,
+  theme: () => `<div class="card">
       <div class="card-h">${ico("palette", 16)}<h3>Theme</h3><span class="spacer"></span><span class="tiny muted">Saved on this device</span></div>
       <div class="card-b form">
         <div class="theme-grid">${ACCENTS.map(([k, label]) => `
@@ -897,103 +1037,9 @@ function viewSettings() {
             </div></div>
         </div>
       </div>
-    </div>
-    <div class="two-col">
-      <div style="display:grid;gap:18px">
-        <form class="card" data-form="profile">
-          <div class="card-h"><h3>Your profile</h3></div>
-          <div class="card-b form">
-            <div class="grid2">
-              <label>Full name<input name="full_name" value="${esc(p.full_name)}" required /></label>
-              <label>Business name<input name="business_name" value="${esc(p.business_name)}" /></label>
-            </div>
-            <div class="grid2">
-              <label>Email<input value="${esc(p.email)}" disabled /></label>
-              <label>Phone<input name="phone" value="${esc(p.phone)}" placeholder="03xx xxxxxxx" /></label>
-            </div>
-            <div class="row"><span class="badge">${esc(planText)}</span><span class="spacer"></span><button class="btn primary" type="submit">Save profile</button></div>
-          </div>
-        </form>
-
-        <form class="card" data-form="workspace">
-          <div class="card-h"><h3>Workspace &amp; AI</h3></div>
-          <div class="card-b form">
-            <div class="grid2">
-              <label>Consultant name (used in AI notes)<input name="consultant_name" value="${esc(s.consultant_name)}" placeholder="e.g. Ali" /></label>
-              <label>Company name<input name="company_name" value="${esc(s.company_name)}" placeholder="e.g. ABC Consultants" /></label>
-            </div>
-            <label>Time zone<select name="timezone">${tzs.map((t) => `<option ${t === (s.timezone || DEFAULT_TZ) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
-            <div class="row"><span class="spacer"></span><button class="btn primary" type="submit">Save</button></div>
-          </div>
-        </form>
-
-        <form class="card" data-form="gemini">
-          <div class="card-h"><h3>AI (Google Gemini)</h3><span class="spacer"></span>
-            ${s.gemini_api_key ? `<span class="badge good">Key saved</span>` : `<span class="badge hot">Key needed</span>`}</div>
-          <div class="card-b form">
-            <p class="tiny muted" style="margin:0">Your call notes, AI assessment and follow-up times are made with <strong>your own</strong> free Gemini key.</p>
-            <ol class="tiny" style="margin:0;padding-left:18px;display:grid;gap:4px">
-              <li>Open <strong>aistudio.google.com/apikey</strong> and log in with your Gmail.</li>
-              <li>Click <strong>Create API key</strong> → copy the whole key.</li>
-              <li>Paste below → <strong>Test key</strong> → <strong>Save</strong>.</li>
-            </ol>
-            <label>Gemini API key<input name="gemini_api_key" id="geminiKey" type="password" value="${esc(s.gemini_api_key)}" autocomplete="off" spellcheck="false" placeholder="Paste your Gemini API key" /></label>
-            <label>Model<select name="gemini_model" id="geminiModel">
-              ${GEMINI_MODELS.map(([id, label]) => `<option value="${id}" ${(s.gemini_model || GEMINI_MODELS[0][0]) === id ? "selected" : ""}>${esc(label)}</option>`).join("")}
-            </select></label>
-            <label>Groq API key (free, for fast transcription — optional) ${s.groq_api_key ? `<span class="badge good">Key saved</span>` : `<span class="badge">Optional</span>`}<input name="groq_api_key" id="groqKey" type="password" value="${esc(s.groq_api_key || "")}" autocomplete="off" spellcheck="false" placeholder="Paste your Groq API key (gsk_...)" /></label>
-            <p class="tiny muted" style="margin:0">Makes recordings turn into text much faster. Get a free key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>. Leave empty to use Gemini only.</p>
-            <div class="row">
-              <button class="btn" type="button" data-action="toggle-key">Show</button>
-              <button class="btn" type="button" data-action="test-gemini">Test key</button>
-              <span class="spacer"></span><button class="btn primary" type="submit">Save</button>
-            </div>
-            <p class="tiny muted" style="margin:0" id="geminiStatus"></p>
-          </div>
-        </form>
-
-        <form class="card" data-form="drip">
-          <div class="card-h"><h3>Auto follow-up plan</h3></div>
-          <div class="card-b form">
-            <p class="tiny muted" style="margin:0">Used by “Start auto follow-ups” on a client: daily first, then every few days, then weekly until you stop it.</p>
-            <div class="grid3">
-              <label>Daily follow-ups<input name="daily_days" type="number" min="0" max="14" value="${drip.daily_days}" /></label>
-              <label>Then every (days)<input name="interval_days" type="number" min="1" max="14" value="${drip.interval_days}" /></label>
-              <label>… how many times<input name="interval_repeats" type="number" min="0" max="10" value="${drip.interval_repeats}" /></label>
-            </div>
-            <label class="row" style="color:var(--text)"><input type="checkbox" name="weekly_enabled" style="width:auto" ${drip.weekly_enabled ? "checked" : ""} /> Then weekly until stopped</label>
-            <div class="row"><span class="spacer"></span><button class="btn primary" type="submit">Save plan</button></div>
-          </div>
-        </form>
-      </div>
-
-      <div style="display:grid;gap:18px">
-        <div class="card">
-          <div class="card-h"><h3>Phone app, PC recorder &amp; reminders</h3></div>
-          <div class="card-b form">
-            <p class="tiny muted" style="margin:0">Download the Android call recorder and the Windows auto recorder, see each device's setup, and turn on follow-up reminders.</p>
-            <div class="row"><a class="btn primary" href="#/apps">${ico("apps", 15)}Open Apps &amp; recorders</a>
-              <button class="btn" type="button" data-action="test-local-push">Test a reminder</button></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-h"><h3>Webinar messages</h3><span class="spacer"></span><button class="btn sm" type="button" data-action="add-template">+ Add slot</button></div>
-          <div class="card-b form" id="templateList">
-            ${state.templates.map(templateEditor).join("") || `<p class="tiny muted" style="margin:0">No webinar messages yet. Add one per webinar time (e.g. 7:00 PM). It is sent exactly as written.</p>`}
-          </div>
-        </div>
-
-        <form class="card" data-form="password">
-          <div class="card-h"><h3>Change password</h3></div>
-          <div class="card-b form">
-            <label>New password<input name="password" type="password" minlength="8" required autocomplete="new-password" /></label>
-            <div class="row"><span class="spacer"></span><button class="btn" type="submit">Update password</button></div>
-          </div>
-        </form>
-      </div>
-    </div>`;
-}
+    </div>`,
+};
+const planLabel = (p) => (p.role === "admin" ? "Admin (no expiry)" : `${p.status === "trial" ? "Free trial" : p.status === "active" ? "Active" : "Blocked"} · until ${new Date(p.expires_at).toLocaleDateString("en-GB")}`);
 function templateEditor(t) {
   return `
     <form class="form" data-form="template" style="padding-bottom:12px;border-bottom:1px solid var(--border)">
@@ -1664,6 +1710,7 @@ const ACTIONS = {
     const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
     authMsg(error ? friendlyAuthError(error.message) : "Password reset link sent. Check your email.", !!error);
   },
+  "set-back"() { if (state.setFromList) history.back(); else location.hash = "#/settings"; },
   async logout() { closeDrawer(); await sb.auth.signOut({ scope: "local" }); /* only this browser: the PC / phone recorders stay logged in */ },
   async refresh() { await loadAll(); render(); toast("Updated"); },
   theme() { setMode(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); if (state.route === "settings") render(); },

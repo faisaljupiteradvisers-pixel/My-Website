@@ -4,7 +4,10 @@ $jobs = @(
   (Start-Job -Name "recording" -ArgumentList $t { param($t) python -B "$t\test_recording.py"; "EXIT $LASTEXITCODE" }),
   (Start-Job -Name "login"     -ArgumentList $t { param($t) python -B "$t\test_login.py"; "EXIT $LASTEXITCODE" }),
   (Start-Job -Name "accounts"  -ArgumentList $t { param($t) python -B "$t\test_accounts.py"; "EXIT $LASTEXITCODE" }),
-  (Start-Job -Name "website"   -ArgumentList $t { param($t) node "$t\test_web.mjs"; "EXIT $LASTEXITCODE" })
+  (Start-Job -Name "website"   -ArgumentList $t { param($t) node "$t\test_web.mjs"; "EXIT $LASTEXITCODE" }),
+  (Start-Job -Name "agent"     -ArgumentList $t { param($t) node "$t\test_agent.mjs"; "EXIT $LASTEXITCODE" }),
+  (Start-Job -Name "agent flow" -ArgumentList $t { param($t) node "$t\test_agent_flow.mjs"; "EXIT $LASTEXITCODE" }),
+  (Start-Job -Name "settings"  -ArgumentList $t { param($t) node "$t\test_settings.mjs"; "EXIT $LASTEXITCODE" })
 )
 $jobs | Wait-Job -Timeout 180 | Out-Null
 $bad = 0

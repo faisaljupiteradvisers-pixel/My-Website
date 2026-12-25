@@ -94,7 +94,7 @@ function html() {
   const list = tabs[W.tab][1];
 
   return `
-    ${noKey ? `<a class="notice danger" href="#/settings">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:600">Gemini key needed</strong><br><span class="tiny muted">The agent writes every message with your Gemini key. Add it in Settings.</span></span></a>` : ""}
+    ${noKey ? `<a class="notice danger" href="#/settings/ai">${ico("key", 18)}<span style="flex:1"><strong style="font-weight:600">Gemini key needed</strong><br><span class="tiny muted">The agent writes every message with your Gemini key. Add it in Settings.</span></span></a>` : ""}
     <div class="card">
       <div class="card-h">${ico("chat", 16)}<h3>WhatsApp follow-up agent</h3><span class="spacer"></span>${connBadge()}</div>
       <div class="card-b form">

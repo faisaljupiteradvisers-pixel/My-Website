@@ -16,7 +16,7 @@ import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, transcribeGroq, DEFAULT_MODEL, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
-import { splitOrder, cleanInitial, prepareNew, readInitial, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
+import { chatHistory, gapMin, notesText, repeatDays, thinkAgain, twinNote, splitOrder, cleanInitial, prepareNew, readInitial, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -604,6 +604,8 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
   const uid = s.user_id;
   const byId = new Map(clients.map((c) => [c.id, c]));
   const changes: Array<Record<string, unknown>> = [], out: string[] = [];
+  const gap = gapMin(ups);
+  let turn = 0; // place in the line when he named the minutes between messages
   const queue = ups.filter((u) => u.delete !== true && u.message?.send === "now" && String(u.message?.text || "").trim()).length > MAX_NOW;
   for (const [n, u] of ups.entries()) {
     let c = byId.get(Number(u.client_id));
@@ -674,14 +676,31 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
         }
       }
     }
-    const text = String(u.message?.text || "").trim().slice(0, 2000);
+    const text = String(u.message?.text || "").trim().slice(0, 4000);
     const phone = linkedPhone(cl.phone);
+    // the same message again every few days until the client replies; one per client, the newer order counts
+    const again = async (first: Date) => {
+      const every = repeatDays(u);
+      if (!every || !text || !phone) return;
+      const { data: have } = await db.from("wa_tasks").select("*").eq("owner_id", uid).eq("client_id", cl.id).eq("kind", "message").eq("status", "active");
+      const at = new Date(first.getTime() + every * 86400_000).toISOString();
+      const r = await db.from("wa_tasks").insert({ owner_id: uid, client_id: cl.id, kind: "message", body: `${cl.client_name}: ${text}`.slice(0, 1000), due_at: at, run_at: at, payload: { text, every_days: every, sent: 0 } }).select("id").single();
+      if (r.error) { p.problems.push(`Har ${every} din wala message set nahi hua (${r.error.message})`); return; }
+      changes.push({ type: "row_added", table: "wa_tasks", id: r.data.id, name: `${cl.client_name}: har ${every} din baad message` });
+      for (const x of have ?? []) {
+        const d = await db.from("wa_tasks").update({ status: "cancelled" }).eq("id", x.id).eq("status", "active").select("id");
+        if (d.data?.length) changes.push({ type: "row_removed", table: "wa_tasks", name: x.body, row: x });
+      }
+      p.lines.push(`🔁 Phir har ${every} din baad yehi message, jab tak client reply na kare. Agla: ${new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(at))}`);
+      if (!s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
+    };
     // the same words to the same client twice in a day is a mistake (an order that was read again), never a wish
     if (text && phone && ["now", "at"].includes(String(u.message?.send))) {
       const { data: same } = await db.from("wa_messages").select("id,status").eq("owner_id", uid).eq("client_id", cl.id).eq("direction", "out").eq("body", text)
         .in("status", u.message.send === "now" ? ["sent", "sending", "scheduled"] : ["scheduled"]).gte("created_at", new Date(Date.now() - 24 * 3600_000).toISOString()).neq("id", Number(u.message.replace) || 0).limit(1);
       if (same?.length) {
         p.problems.push(same[0].status === "scheduled" ? "Yehi message pehle se line mein hai, dobara nahi rakha" : "Yehi message aaj ja chuka hai, dobara nahi bheja");
+        await again(u.message.send === "at" && !(messageTime(u, cl, { tz }) as { problem?: string }).problem ? (messageTime(u, cl, { tz }) as { at: Date }).at : new Date());
         out.push([`${p.lines.length ? "✅ " : ""}${label(cl)}`, ...p.lines, ...p.problems.map((x: string) => `⚠️ ${x}`)].join("\n"));
         continue;
       }
@@ -697,17 +716,19 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
     if (text && !phone) p.problems.push("Is client ka number nahi hai, message nahi rakha");
     else if (text && plan1.problem) p.problems.push(`Message nahi rakha: ${plan1.problem}`);
     else if (text && u.message.send === "now" && queue) {
-      const m = await db.from("wa_messages").insert({ owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "chat", status: "scheduled", body: text, by_user: true }).select("id").single();
+      const at = gap ? new Date(Date.now() + turn++ * gap * MIN) : null;
+      const m = await db.from("wa_messages").insert({ owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "chat", status: "scheduled", body: text, by_user: true, ...(at ? { send_at: at.toISOString() } : {}) }).select("id").single();
       if (m.error) p.problems.push(`Message nahi rakha (${m.error.message})`);
       else {
         changes.push({ type: "message", name: cl.client_name, id: m.data.id, before: null });
-        p.lines.push(`Message line mein hai, ek ek kar ke ${s.min_gap_min}-${s.max_gap_min} minute ke waqfe se jayega`);
+        p.lines.push(at ? `Message line mein hai, taqreeban ${new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(at.getTime() + 2 * MIN))} par jayega` : `Message line mein hai, ek ek kar ke ${s.min_gap_min}-${s.max_gap_min} minute ke waqfe se jayega`);
         if (!s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
+        await again(new Date());
       }
     } else if (text && u.message.send === "now") {
       const m = await db.from("wa_messages").insert({ owner_id: uid, client_id: cl.id, phone, direction: "out", kind: "chat", status: "sending", body: text, by_user: true }).select("*").single();
       const r = m.error ? `failed: ${m.error.message}` : await sendOne(s, m.data as Msg, tz);
-      if (r === "sent") { p.lines.push(`📤 Bhej diya: "${text}"`); changes.push({ type: "sent", name: cl.client_name }); }
+      if (r === "sent") { p.lines.push(`📤 Bhej diya: "${text}"`); changes.push({ type: "sent", name: cl.client_name }); await again(new Date()); }
       else {
         // never let it go out later by itself
         if (!m.error) await db.from("wa_messages").update({ status: "failed" }).eq("id", (m.data as Msg).id).eq("status", "scheduled");
@@ -720,6 +741,7 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
       else {
         changes.push({ type: "message", name: cl.client_name, id: m.data.id, before: null });
         p.lines.push(`🕒 Message set hai, ${plan1.label} par jayega: "${text}"`);
+        await again(plan1.at!);
         if (!s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
       }
     } else if (text) {
@@ -735,6 +757,7 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
           else {
             changes.push({ type: "message", name: cl.client_name, id: r.data[0].id, before: ex ? { body: ex.body, status: ex.status, error: ex.error, by_user: ex.by_user } : null });
             p.lines.push(`${go ? "Message approve hai, follow-up ke waqt jayega" : "Message draft mein rakh diya"}: "${text}"`);
+            await again(new Date(cl.followup_at));
             if (go && !s.enabled) p.problems.push("Agent OFF hai, ON karenge to message jayega");
           }
         }
@@ -922,6 +945,17 @@ async function look(uid: string, ai: Ai, x: Record<string, any>, clients: Full[]
     const sum = `TODAY:\n${todayCounts(m, dayOf, today)}`;
     return `${sum}\nEXACT COUNTS (day | what: number). Today is ${local(new Date(), ai.tz).date}; a day or kind that is missing = 0:\n${[...n].sort().reverse().map(([k, v]) => `${k}: ${v}`).join("\n") || "(nothing)"}\nLIST:\n${m.slice(0, 80).map((q) => `${byId.get(q.client_id)?.client_name ?? "?"} | ${q.kind === "followup" ? "follow-up agent" : "ordered by him"} | ${q.status} | ${q.sent_at ? `sent ${day(q.sent_at)}` : q.for_followup_at ? `for follow-up ${day(q.for_followup_at)}` : day(q.created_at)} | ${String(q.body).replace(/\s+/g, " ").slice(0, 120)}${q.error ? ` | ${q.error}` : ""}`).join("\n")}`;
   }
+  if (x.tool === "my_chat") {
+    const w = searchWords(x.words);
+    let q = db.from("wa_commands").select("body,reply,status,created_at").eq("owner_id", uid).gte("created_at", new Date(Date.now() - Math.min(400, Math.max(1, Number(x.days) || 90)) * 86400_000).toISOString());
+    if (w.length) q = q.or(["body", "reply"].flatMap((k) => w.map((v) => `${k}.ilike."%${v}%"`)).join(","));
+    return chatHistory(ok(await q.order("id", { ascending: false }).limit(40)).reverse().map((h: any) => ({ ...h, when: day(h.created_at) })));
+  }
+  if (x.tool === "my_style") {
+    const m = ok(await db.from("wa_messages").select("body,client_id,sent_at,created_at").eq("owner_id", uid).eq("direction", "out").eq("kind", "chat").eq("by_user", false).eq("status", "sent").order("created_at", { ascending: false }).limit(200))
+      .filter((q: any) => String(q.body).length > 25 && !String(q.body).startsWith("[")).slice(0, 40);
+    return `${m.length} messages he typed himself (newest first)\n${m.map((q: any) => `--- to client ${q.client_id}, ${day(q.sent_at || q.created_at)}\n${String(q.body).slice(0, 700)}`).join("\n") || "(none: only chats since the number was linked are visible)"}`;
+  }
   if (x.tool === "web") {
     const q = withoutNames(String(x.question || "").slice(0, 300), clients); // never a client's name or number
     if (!q) return "(no question)";
@@ -931,7 +965,7 @@ async function look(uid: string, ai: Ai, x: Record<string, any>, clients: Full[]
 }
 
 /** Reads the command with everything around it; the model may look things up several times before it decides. */
-async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base64: string } | null; cmdId: number | null; deadline: number; scheduled?: boolean }) {
+async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base64: string } | null; cmdId: number | null; deadline: number; scheduled?: boolean; test?: { history?: Array<Record<string, any>>; asked?: boolean } }) {
   const uid = s.user_id;
   const since = (min: number) => new Date(Date.now() - min * MIN).toISOString();
   const old = <T extends { lt: (c: string, v: number) => T }>(q: T) => (o.cmdId ? q.lt("id", o.cmdId) : q);
@@ -940,7 +974,7 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
     db.from("call_logs").select("client_phone,client_name,call_date,duration_sec").eq("owner_id", uid).order("call_date", { ascending: false }).limit(5),
     db.from("call_jobs").select("id").eq("owner_id", uid).is("call_log_id", null).in("status", ["queued", "processing"]).gte("created_at", since(20)).limit(1),
     db.from("wa_messages").select("client_id,created_at").eq("owner_id", uid).eq("kind", "chat").not("client_id", "is", null).order("created_at", { ascending: false }).limit(20),
-    old(db.from("wa_commands").select("body,reply,status").eq("owner_id", uid).gte("created_at", since(24 * 60)) as any).order("id", { ascending: false }).limit(12),
+    old(db.from("wa_commands").select("body,reply,status,created_at").eq("owner_id", uid).neq("reply", "").gte("created_at", since(7 * 24 * 60)) as any).order("id", { ascending: false }).limit(40),
     db.from("webinar_templates").select("slot").eq("owner_id", uid),
     db.from("wa_messages").select("*").eq("owner_id", uid).eq("direction", "out").neq("kind", "test").in("status", ["draft", "scheduled"]).order("for_followup_at", { ascending: true }).limit(100),
     old(db.from("wa_commands").select("id,status,reply,pending,created_at").eq("owner_id", uid) as any).order("id", { ascending: false }).limit(1),
@@ -955,7 +989,8 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   const fmt = (iso: string) => `${new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso))} (${Math.round((Date.now() - new Date(iso).getTime()) / MIN)} min ago)`;
   const fmtAt = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso));
   const seen = new Set<number>();
-  const before = pv.data?.[0];
+  const talk = (o.test?.history ?? [...(hs.data ?? [])].reverse()).map((h: any) => ({ ...h, when: h.created_at ? new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(h.created_at)) : "" }));
+  const before = o.test?.history ? (o.test.asked ? { id: 0, status: "asked", pending: { updates: [] }, reply: talk.at(-1)?.reply, created_at: new Date().toISOString() } : null) : pv.data?.[0];
   const asked = !o.scheduled && before?.status === "asked" && before.pending && Date.now() - new Date(before.created_at).getTime() < 30 * MIN ? before : null;
   const calls = (lg.data ?? []).map((k: any) => ({ when: fmt(new Date(new Date(k.call_date).getTime() + (k.duration_sec || 0) * 1000).toISOString()), client_id: clients.find((c) => c.phone === k.client_phone)?.id, name: k.client_name }));
   const chats = (ch.data ?? []).filter((m: any) => { const x = !seen.has(m.client_id); seen.add(m.client_id); return x; }).slice(0, 5).map((m: any) => ({ when: fmt(m.created_at), client_id: m.client_id, name: byId.get(m.client_id)?.client_name ?? "?" }));
@@ -964,6 +999,7 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   let sound = o.sound, text = o.raw, details = "", heard = "", j: Record<string, any> = {};
   const followups = followupDays(clients, local(new Date(), ai.tz).date);
   let onlyWeb = true; // nothing but the web was looked at
+  let pushed = false; // sent back once when it did not act
   let web = ""; // what Google really answered: a source is only shown when it was really searched
   for (let round = 0; round < 6; round++) {
     const left = o.deadline - Date.now();
@@ -971,13 +1007,20 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
     j = await askGeminiJson(assistantPrompt({
       now: new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, dateStyle: "full", timeStyle: "short" }).format(new Date()),
       calendar: calendar(ai.tz), clients, slots, text, voice: !!sound, processing: !!jb.data?.length, calls, chats,
-      history: o.scheduled ? [] : [...(hs.data ?? [])].reverse(), drafts: waiting.map((m) => ({ ...m, when: m.status === "scheduled" && (m.send_at || m.for_followup_at) ? fmtAt(m.send_at || m.for_followup_at!) : "" })), memory: mm.data ?? [], tasks, templates: cleanTemplates(s.templates), initial: cleanInitial(s.initial_messages),
+      history: o.scheduled ? [] : talk, drafts: waiting.map((m) => ({ ...m, when: m.status === "scheduled" && (m.send_at || m.for_followup_at) ? fmtAt(m.send_at || m.for_followup_at!) : "" })), memory: mm.data ?? [], tasks, templates: cleanTemplates(s.templates), initial: cleanInitial(s.initial_messages),
       settings: `${s.enabled ? "ON" : "OFF"}, mode ${s.mode}, max ${s.daily_cap} a day, ${s.start_hour}:00-${s.end_hour}:00, days ${s.work_days} (0 = Sunday), gap ${s.min_gap_min}-${s.max_gap_min} min, reads replies: ${s.agent_enabled}, WhatsApp ${s.conn_state}`,
       pending: asked ? String(asked.reply) : "", details, canLook, scheduled: !!o.scheduled, counts, followups,
     }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, quick: !sound && !asked && text.trim().split(/\s+/).length <= 8, deadline: Date.now() + (canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>;
     if (round === 0) heard = String(j.heard || "");
     // a rule or fee must not come from the model's memory
     if (j.intent === "question" && !web && canLook && needsWeb(heard || text)) { j.intent = "lookup"; j.lookup = [{ tool: "web", question: heard || text }]; }
+    const why = pushed || !canLook || o.scheduled ? "" : thinkAgain(j, heard || text, !!asked);
+    if (why) {
+      pushed = true;
+      if (sound && heard) { text = heard; sound = null; }
+      details += `\n${why}\n`;
+      continue;
+    }
     if (j.intent !== "lookup" || !canLook) break;
     // the voice note was understood in the first round: the next ones work with its text
     if (sound && heard) { text = heard; sound = null; }
@@ -999,6 +1042,11 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   if (j.intent === "lookup" && String(j.answer || "").trim()) j.intent = "question"; // out of time for more looks: what it knows is the answer
   // today's numbers are written by code, the model only says that he asked for them
   if (j.show === "today_counts" && j.intent === "question" && counts.startsWith("TODAY:\n")) j.answer = `*Aaj ke messages*\n${counts.slice(7).split("\nEXACT COUNTS")[0]}`;
+  // the real notes, word for word: the model had written a summary of its own
+  if (j.show === "notes" && !["update", "confirm", "cancel", "undo"].includes(j.intent)) {
+    const who = (Array.isArray(j.show_ids) ? j.show_ids : [j.show_ids]).map((x: any) => byId.get(Number(x))).filter(Boolean).slice(0, 5) as Full[];
+    if (who.length) { j.intent = "question"; j.answer = (await Promise.all(who.map(async (c) => (await notesOf(uid, c)) || `*${c.client_name}* {#${c.id}}: CRM mein abhi koi notes nahi hain.`))).join("\n\n———\n\n"); }
+  }
   // which follow-ups / meetings a day has is written by code too
   const today = local(new Date(), ai.tz).date, near = o.scheduled ? null : quickDay(heard || text);
   const day = near !== null ? addDays(today, near) : j.show === "day_plan" && /^\d{4}-\d\d-\d\d$/.test(String(j.day)) ? String(j.day) : "";
@@ -1006,8 +1054,27 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   return { j, asked, clients, byId, slots, waiting };
 }
 
+/** CRM notes of one client plus the last call, as they stand. */
+async function notesOf(uid: string, c: Full) {
+  const { data, error } = await db.from("call_logs").select("crm_notes").eq("owner_id", uid).eq("client_phone", c.phone).order("call_date", { ascending: false }).limit(1);
+  if (error) throw new Error(error.message);
+  return notesText(c, data?.[0]?.crm_notes);
+}
+/** "Ali ke notes Iqra ko bhej do": the real notes become the message. Returns what could not be done. */
+async function fillNotes(uid: string, ups: Array<Record<string, any>>, byId: Map<number, Full>) {
+  const problems: string[] = [];
+  for (const u of ups) {
+    if (!Number(u.notes_of) || u.delete === true) continue;
+    const c = byId.get(Number(u.notes_of)), text = c ? await notesOf(uid, c) : "";
+    if (!text) { problems.push(c ? `⚠️ *${c.client_name}* {#${c.id}} ke CRM mein koi notes nahi hain, is liye kuch nahi bheja.` : "⚠️ Jis client ke notes bhejne hain woh CRM mein nahi mila."); u.message = null; }
+    else u.message = { ...(u.message || {}), text, send: ["now", "at"].includes(u.message?.send) ? u.message.send : "now", repeat_days: null };
+    delete u.notes_of;
+  }
+  return problems;
+}
+
 /** Memory, reminders and orders to the follow-up agent. */
-async function carryExtra(s: S, ai: Ai, e: ReturnType<typeof cleanExtra>, changes: Array<Record<string, unknown>>, out: string[]) {
+async function carryExtra(s: S, ai: Ai, e: ReturnType<typeof cleanExtra>, changes: Array<Record<string, unknown>>, out: string[], byId: Map<number, Full> = new Map()) {
   const uid = s.user_id;
   for (const id of e.forget) {
     const r = await db.from("wa_memory").delete().eq("id", id).eq("owner_id", uid).select("*");
@@ -1031,11 +1098,13 @@ async function carryExtra(s: S, ai: Ai, e: ReturnType<typeof cleanExtra>, change
     if (r.data?.length) { changes.push({ type: "row_removed", table: "wa_tasks", name: r.data[0].body, row: r.data[0] }); out.push(`⏰ Band kar diya: ${r.data[0].body}`); }
   }
   const names: Record<string, string> = { daily: "roz", workdays: "Monday se Saturday", weekly: "har hafte" };
-  for (const t of e.tasks) {
-    const r = await db.from("wa_tasks").insert({ owner_id: uid, kind: t.kind, body: t.body, due_at: t.at, run_at: t.at, repeat: t.repeat }).select("id").single();
+  for (const t of e.tasks as Array<{ kind: string; body: string; at: string; repeat: string; payload?: Record<string, any> }>) {
+    const who = ((t.payload?.updates ?? []) as Array<Record<string, any>>).map((u) => byId.get(Number(u.client_id)));
+    if (t.kind === "order" && (!who.length || who.some((c) => !c))) { out.push(`⚠️ "${t.body}": client CRM mein nahi mila, nahi rakha`); continue; }
+    const r = await db.from("wa_tasks").insert({ owner_id: uid, kind: t.kind, body: t.body, due_at: t.at, run_at: t.at, repeat: t.repeat, payload: t.payload ?? {} }).select("id").single();
     const w = new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(t.at));
     if (r.error) out.push(`⚠️ Reminder save nahi hua: ${t.body}`);
-    else { changes.push({ type: "row_added", table: "wa_tasks", id: r.data.id, name: t.body }); out.push(`⏰ ${w}${t.repeat ? `, ${names[t.repeat]}` : ""}: ${t.body}`); }
+    else { changes.push({ type: "row_added", table: "wa_tasks", id: r.data.id, name: t.body }); out.push(`⏰ ${w}${t.repeat ? `, ${names[t.repeat]}` : ""}: ${t.body}${t.kind === "order" ? `\n   Khud ho jayega: ${who.map((c) => `*${c!.client_name}* {#${c!.id}}`).join(", ")}` : ""}`); }
   }
   for (const p of e.problems) out.push(`⚠️ ${p}`);
   if (e.agent) {
@@ -1048,6 +1117,72 @@ async function carryExtra(s: S, ai: Ai, e: ReturnType<typeof cleanExtra>, change
     const n = await plan(s, ai, Date.now() + 15_000, true);
     out.push(n ? `✍️ ${n} message likh diye. Baqi hon to chand minute mein khud likhe jayenge.` : "✍️ Abhi likhne ke liye koi naya follow-up nahi tha.");
   }
+}
+
+const wrote = async (uid: string, clientId: number, since: string) => {
+  const { data, error } = await db.from("wa_messages").select("id").eq("owner_id", uid).eq("client_id", clientId).eq("direction", "in").gte("created_at", since).limit(1);
+  if (error) throw new Error(error.message);
+  return !!data?.length;
+};
+const MAX_REPEAT = 15; // a client who never answers is not written to for ever
+/** The message that repeats until the client replies: queued now, the send step of this run takes it. Returns what he is told. */
+async function repeatMessage(s: S, t: Record<string, any>, tz: string) {
+  const uid = t.owner_id, text = String(t.payload?.text || "").trim(), every = Number(t.payload?.every_days) || 0, sent = Number(t.payload?.sent) || 0;
+  const stop = async (status: string, why: string) => { const r = await db.from("wa_tasks").update({ status, last_run_at: new Date().toISOString() }).eq("id", t.id); if (r.error) throw new Error(r.error.message); return why; };
+  const { data: c, error } = await db.from("clients").select("id,client_name,phone").eq("id", t.client_id).eq("owner_id", uid).maybeSingle();
+  if (error) throw new Error(error.message);
+  const phone = linkedPhone(c?.phone);
+  if (!c || !text || !every) return await stop("cancelled", "");
+  if (!phone) return await stop("cancelled", `⚠️ *${c.client_name}* ka number nahi hai, har ${every} din wala message band kar diya.`);
+  if (await wrote(uid, c.id, t.created_at)) return await stop("done", `💬 *${c.client_name}* +${phone} ka reply aa chuka hai, is liye har ${every} din wala message band kar diya.`);
+  if (!s.enabled) { // the send step does not run while the agent is off: tried again tomorrow, not queued up
+    const at = nextDays(t.due_at, 1, tz);
+    const r = await db.from("wa_tasks").update({ due_at: at, run_at: at }).eq("id", t.id); if (r.error) throw new Error(r.error.message);
+    return `⚠️ Agent OFF hai, is liye *${c.client_name}* ko aaj message nahi gaya. Kal phir dekhunga.`;
+  }
+  // first the next date, then the message: if this breaks in between, one message is missing, never sent twice
+  const last = sent + 1 >= MAX_REPEAT, at = nextDays(t.due_at, every, tz);
+  const r = await db.from("wa_tasks").update({ last_run_at: new Date().toISOString(), payload: { ...t.payload, sent: sent + 1 }, ...(last ? { status: "done" } : { due_at: at, run_at: at }) }).eq("id", t.id);
+  if (r.error) throw new Error(r.error.message);
+  const now = new Date().toISOString();
+  const m = await db.from("wa_messages").insert({ owner_id: uid, client_id: c.id, phone, direction: "out", kind: "chat", status: "scheduled", for_followup_at: now, send_at: now, body: text, by_user: true });
+  if (m.error) return `⚠️ *${c.client_name}* ko message nahi rakha ja saka (${m.error.message})`;
+  return last ? `🔁 *${c.client_name}* ko ${MAX_REPEAT} dafa yehi message ja chuka, reply nahi aaya. Ab band kar diya.` : ""; // the sending itself is reported by sendDue
+}
+/** The same clock time n days later, always in the future. */
+function nextDays(iso: string, n: number, tz: string) {
+  const l = local(new Date(iso), tz);
+  let day = l.date, at = new Date(iso);
+  while (at.getTime() <= Date.now()) { day = addDays(day, n); at = atLocal(day, l.hour, l.minute, tz); }
+  return at.toISOString();
+}
+/** A CRM change he ordered for later. It is in the chat list like his other orders, so "undo" takes it back. */
+async function lateOrder(s: S, t: Record<string, any>, tz: string) {
+  const uid = t.owner_id;
+  const [cl, sl, dr] = await Promise.all([
+    db.from("clients").select("*").eq("owner_id", uid).limit(1000), db.from("webinar_templates").select("slot").eq("owner_id", uid),
+    db.from("wa_messages").select("*").eq("owner_id", uid).eq("direction", "out").neq("kind", "test").in("status", ["draft", "scheduled"]).limit(200),
+  ]);
+  if (cl.error || dr.error) throw new Error((cl.error ?? dr.error)!.message);
+  const clients = (cl.data ?? []) as Full[], ups: Array<Record<string, any>> = [], kept: string[] = [];
+  for (const u of (t.payload?.updates ?? []) as Array<Record<string, any>>) {
+    const c = clients.find((x) => x.id === Number(u.client_id));
+    if (!c) { kept.push("Client pehle hi CRM mein nahi hai."); continue; }
+    // he wrote back after the order: not deleted behind his back
+    if (u.delete === true && await wrote(uid, c.id, t.created_at)) kept.push(`*${c.client_name}* {#${c.id}} ko delete NAHI kiya: is ne is dauran WhatsApp par reply kiya hai. Phir bhi hatana ho to bata dein.`);
+    else ups.push(u);
+  }
+  // finished before it is done: a broken run never does it twice
+  const done = await db.from("wa_tasks").update({ status: "done", last_run_at: new Date().toISOString() }).eq("id", t.id).eq("status", "active").select("id");
+  if (done.error) throw new Error(done.error.message);
+  if (!done.data?.length) return "";
+  const ins = await db.from("wa_commands").insert({ owner_id: uid, evo_id: `task-${t.id}-${Date.now()}`, kind: "text", body: `(order) ${t.body}`, status: "working" }).select("id").single();
+  let changes: Array<Record<string, unknown>> = [], out: string[] = [];
+  try { if (ups.length) ({ changes, out } = await carryOut(s, tz, (sl.data ?? []).map((x) => String(x.slot)), clients, (dr.data ?? []) as Msg[], ups, null, ins.data?.id ?? t.id)); }
+  catch (e) { out = [`⚠️ Mukammal nahi hua: ${(e as Error).message}`]; }
+  const text = fullNumbers(`⏰ *Aap ka kaam*: ${t.body}\n\n${[...out, ...kept].join("\n\n")}${changes.length ? "\n\nGhalat ho to *undo* likhein." : ""}`, clients);
+  if (ins.data) await db.from("wa_commands").update({ status: changes.length ? "done" : "answered", reply: text.slice(0, 12000), changes }).eq("id", ins.data.id);
+  return text;
 }
 
 /** Reminders and scheduled jobs that are due. Returns true when a job ran (it uses most of this run's time). */
@@ -1066,6 +1201,11 @@ async function runTasks(deadline: number) {
       const box = await evo(s as S, "GET", `/instance/fetchInstances?instanceName=${inst(s as S)}`, undefined, 15_000) as any;
       const own = digitsOfJid(String((Array.isArray(box) ? box[0] : box)?.ownerJid || ""));
       if (!own) throw new Error("WhatsApp is not connected");
+      if (t.kind === "message" || t.kind === "order") {
+        const said = t.kind === "message" ? await repeatMessage(s as S, t, ai.tz) : await lateOrder(s as S, t, ai.tz);
+        if (said) await evo(s as S, "POST", `/message/sendText/${inst(s as S)}`, { number: own, text: `${MARK} ${said}`, linkPreview: false }, 30_000).catch((e) => console.error("tell", e)); // done already: never done twice because the report failed
+        continue;
+      }
       let text = `⏰ *Yaad-dehani*\n${t.body}`;
       if (t.kind === "job") {
         job = true;
@@ -1178,6 +1318,7 @@ async function command(s: S, d: Record<string, any>, own: string) {
     ups = fillNumber(ups, clients, (last ?? []).map((x) => bareNumber(x.body)));
     const ready = prepareNew(ups, clients, s.initial_messages ?? [], ai.tz);
     ups = ready.updates as Array<Record<string, any>>;
+    notes.push(...await fillNotes(uid, ups, byId));
     if (ready.missing.length && j.intent !== "confirm") return await finish("asked", `${ready.missing.join(", ")} ka initial message save nahi hai, is liye abhi kuch nahi kiya.\nEk dafa aise bhejein:\n\n${ready.missing[0]} ka initial message: (yahan poora message)\n\nPhir apni baat dobara bata dein.${(s.initial_messages ?? []).length ? `\n\nSave hain: ${cleanInitial(s.initial_messages).map((m: { country: string }) => m.country).join(", ")}` : ""}`, heard);
     if (j.intent === "confirm") {
       // the stored order is carried out, not a new reading of it; it can be used once
@@ -1202,6 +1343,7 @@ async function command(s: S, d: Record<string, any>, own: string) {
       // the model sometimes adds a line without a client: it is left out, not shown as "?"
       const real = ups.filter((u) => byId.has(Number(u.client_id)) || (!u.client_id && String(u.create?.name || "").trim()));
       if (real.length && real.length < ups.length) { notes.push(`⚠️ ${ups.length - real.length} naam CRM mein nahi mila, woh chhor diya.`); ups = real; }
+      if (notes.length && !hasSet && !hasExtra(extra) && !splitOrder(ups, null).now.length && !splitOrder(ups, null).later.length) return await finish("answered", notes.join("\n\n"), heard);
       const noTime = askTime(ups, byId, { tz: ai.tz });
       if (noTime) return await finish("asked", noTime, heard);
       // the model sometimes picks another client when the name is not in the CRM: code compares the names
@@ -1215,19 +1357,19 @@ async function command(s: S, d: Record<string, any>, own: string) {
         const part = splitOrder(ups, set);
         const hasNow = part.now.length || (part.nowSet && (Object.keys(cleanSettings(part.nowSet)).length || part.nowSet.add_message || part.nowSet.remove_message)) || hasExtra(extra);
         const did = hasNow ? await carryOut(s, ai.tz, slots, clients, waiting, part.now, part.nowSet, ins.data.id) : { changes: [], out: [] };
-        if (hasNow) await carryExtra(s, ai, extra, did.changes, did.out);
+        if (hasNow) await carryExtra(s, ai, extra, did.changes, did.out, new Map(clients.map((c) => [c.id, c])));
         const later = part.later.map(({ from, ...u }: Record<string, any>) => ({ ...u, client_id: from >= 0 ? part.now[from].client_id : u.client_id })).filter((u: Record<string, any>) => u.client_id);
         const fresh = new Map(clients.map((c) => [c.id, c]));
         const ask = confirmText(later, part.laterSet, fresh, ai.tz);
         const more = { ...heard, changes: did.changes };
         if (!ask) return await finish(did.changes.length ? "done" : "answered", [...did.out, ...notes].join("\n\n") || "Kuch badalne ko nahi tha.", more);
-        return await finish("asked", `${[...did.out, ...notes, ask].join("\n\n")}\n\nBhej dun? *haan* ya *nahi* likhein.${later.some((u: Record<string, any>) => u.message?.text) ? " Waqt ya alfaaz badalne hon to woh likh dein." : ""}`, { ...more, pending: { updates: later, settings: part.laterSet, extra: null } });
+        return await finish("asked", `${[...did.out, ...notes, ask, twinNote(later, fresh)].filter(Boolean).join("\n\n")}\n\nBhej dun? *haan* ya *nahi* likhein.${later.some((u: Record<string, any>) => u.message?.text) ? " Waqt ya alfaaz badalne hon to woh likh dein." : ""}`, { ...more, pending: { updates: later, settings: part.laterSet, extra: null } });
       }
-      const q = doubt ? [doubt, c1, ...notes].filter(Boolean).join("\n\n") : "";
+      const q = doubt ? [doubt, c1, twinNote(ups, byId), ...notes].filter(Boolean).join("\n\n") : "";
       if (q) return await finish("asked", `${q}\n\nKar dun? *haan* ya *nahi* likhein.${ups.some((u) => u.message?.text) ? " Waqt ya alfaaz badalne hon to woh likh dein." : ""}`, { ...heard, pending: { updates: ups, settings: set, extra } });
     }
     const { changes, out } = await carryOut(s, ai.tz, slots, clients, waiting, ups, set, ins.data.id);
-    await carryExtra(s, ai, extra, changes, out);
+    await carryExtra(s, ai, extra, changes, out, new Map(clients.map((c) => [c.id, c])));
     if (j.intent === "update" && String(j.answer || "").trim()) out.push(String(j.answer).trim());
     out.push(...notes);
     await finish(changes.length ? "done" : "answered", `${out.join("\n\n") || "Kuch badalne ko nahi tha."}${changes.some((x) => x.type !== "sent") ? "\n\nGhalat ho to *undo* likhein." : ""}`, { ...heard, changes });
@@ -1379,6 +1521,23 @@ async function appAction(req: Request, body: Record<string, any>) {
   }
 }
 
+/** For tests (cron secret only): what the assistant would do with these words. Nothing is saved or sent. */
+async function tryOut(body: Record<string, any>) {
+  try {
+    const { data: all } = await db.from("wa_settings").select("*").neq("evo_url", "").limit(1);
+    const s = all?.[0] as S | undefined;
+    if (!s) return { error: "no account" };
+    const ai = await settingsFor(s.user_id);
+    if (!ai.admin) return { error: "no admin" };
+    const t0 = Date.now();
+    const { j, clients, byId } = await think(s, ai, { raw: String(body.text || ""), sound: null, cmdId: null, deadline: t0 + 100_000, test: { history: Array.isArray(body.history) ? body.history : undefined, asked: body.asked === true } });
+    const ups = (Array.isArray(j.updates) ? j.updates : []) as Array<Record<string, any>>;
+    const notes = await fillNotes(s.user_id, ups, byId);
+    const extra = cleanExtra(j, { tz: ai.tz });
+    return { ms: Date.now() - t0, intent: j.intent, answer: fullNumbers(String(j.answer || ""), clients), ask: j.ask, cannot: j.cannot, updates: ups, extra, notes, confirm: confirmText(ups, null, byId, ai.tz), twins: twinNote(ups, byId) };
+  } catch (e) { return { error: (e as Error).message }; }
+}
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info",
@@ -1396,6 +1555,7 @@ Deno.serve(async (req) => {
   }
   if (req.headers.get("x-cron-secret")) {
     if (!CRON_SECRET || req.headers.get("x-cron-secret") !== CRON_SECRET) return new Response("forbidden", { status: 403 });
+    if (body.action === "try") return Response.json(await tryOut(body));
     // @ts-ignore EdgeRuntime is provided by Supabase
     EdgeRuntime.waitUntil(cron().then((r) => console.log("wa-agent", JSON.stringify(r))).catch((e) => console.error(e)));
     return Response.json({ started: true });
