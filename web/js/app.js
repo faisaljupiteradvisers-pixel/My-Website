@@ -346,7 +346,7 @@ function paintRecStatus(devs) {
     const age = (now - new Date(d.last_seen_at).getTime()) / 60000;
     const l = (d.setup || {}).live || {};
     const recording = l.state === "recording" && l.at && now - new Date(l.at).getTime() < 3 * 3600e3 && stillReporting(d, now);
-    const byUser = canSwitch() && !recording && (d.recording_on === false || (d.setup || {}).paused === true);
+    const byUser = !recording && (d.recording_on === false || (d.setup || {}).paused === true);
     const on = !byUser && (recording || age < (kind === "PC" ? 20 : 45));
     const st = recording ? "rec" : on ? "on" : "off";
     const word = recording ? "Recording" : on ? "on" : "off";
@@ -782,6 +782,8 @@ function deviceSetupList(d) {
 /** The recorder on/off button is only for the admin account; users see the page as before. */
 const canSwitch = () => !!(state.profile && state.profile.role === "admin");
 /** On/off button of one recorder. Older recorder versions do not know it yet. */
+// Everybody can switch automatic recording on / off. The phone app follows it from 2.5.1 on (admin test only), so other phones show no button.
+const hasSwitch = (d) => canSwitch() || d.platform !== "android" || !!(d.setup || {}).switch;
 function recSwitch(d) {
   const s = d.setup || {}, on = d.recording_on !== false;
   if (!s.switch) return `<button class="btn sm" disabled title="This recorder needs the newest version first">On / Off: update needed</button>`;
@@ -799,7 +801,7 @@ function deviceCard(d, mine = true) {
       <div class="main-col" style="gap:6px">
         <div class="name">${esc(d.label || d.platform)} <span class="badge ${stale ? "hot" : "good"}">${stale ? "Not seen for a while" : "Online"}</span></div>
         <div class="sub">${esc(d.os_version)} · app ${esc(d.app_version)} · seen ${esc(ago(d.last_seen_at))} · last upload ${esc(ago(d.last_upload_at))}${s.queue ? ` · ${s.queue} waiting to upload` : ""}${s.missed_calls ? ` · <span style="color:var(--red)">${s.missed_calls} call(s) without recording</span>` : ""}</div>
-        ${mine && canSwitch() ? `<div class="row" style="gap:8px">${recSwitch(d)}</div>` : ""}
+        ${mine && hasSwitch(d) ? `<div class="row" style="gap:8px">${recSwitch(d)}</div>` : ""}
         <div class="row" style="gap:5px">${deviceSetupList(d)}</div>
         ${d.last_error ? `<div class="tiny" style="color:var(--red)">${esc(d.last_error)}</div>` : ""}
       </div>
@@ -812,7 +814,7 @@ function viewApps() {
   const hasKey = !!(state.settings && state.settings.gemini_api_key);
   const recorders = `
     <div class="card">
-      <div class="card-h"><h3>Your recorders</h3><span class="spacer"></span><span class="tiny muted">${canSwitch() ? "Turn each phone / PC on or off here" : "Each phone / PC reports its setup here"}</span></div>
+      <div class="card-h"><h3>Your recorders</h3><span class="spacer"></span><span class="tiny muted">Automatic recording: turn each PC / phone on or off here</span></div>
       <div class="list" id="recorderList">${state.devices.map((d) => deviceCard(d)).join("") || `<div class="empty"><strong>No recorder connected yet</strong><span class="tiny">Install the Android app or the Windows recorder and log in.</span></div>`}</div>
     </div>`;
   return `

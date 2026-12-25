@@ -9,7 +9,8 @@ $jobs | Wait-Job -Timeout 180 | Out-Null
 $bad = 0
 foreach ($j in $jobs) {
   $o = @(Receive-Job $j -ErrorAction SilentlyContinue)
-  if ($o -contains "EXIT 0") { "OK      $($j.Name): $(@($o | Where-Object { $_ -match '^PASS' }).Count) checks" } else { $bad++; "FAILED  $($j.Name)"; $o | Select-Object -Last 25 }
+  $n = @($o | Where-Object { "$_" -match "^PASS" }).Count
+  if ($o -contains "EXIT 0" -and $n -gt 0 -and -not ($o -match "^FAIL")) { "OK      $($j.Name): $n checks" } else { $bad++; "FAILED  $($j.Name)"; $o | Select-Object -Last 25 }
 }
 $jobs | Remove-Job -Force
 exit $bad

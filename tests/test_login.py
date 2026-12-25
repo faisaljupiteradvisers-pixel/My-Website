@@ -28,6 +28,14 @@ r.save_state(refresh="x",access="y",expires_at=time.time()+9999)
 e=r.Engine(lambda:None); e.rec=FR(); e._beat=lambda **k:None; threading.Thread(target=e._watch,daemon=True).start()
 time.sleep(4); r.cloud.sign_out(); time.sleep(5); ok("logged out mid-call: recording goes on",ev==["start"] and e.rec.active)
 apps.clear(); time.sleep(6); ok("call ends: recording is saved",ev==["start","stop"]); apps.append("zoom.exe"); time.sleep(6); ok("logged out: no new recording",ev==["start","stop"]); e._stop.set()
+# the on / off button: CRM off = saved and nothing new, on = works again (real switch code)
+apps.clear(); r.save_state(refresh="x",access="y",expires_at=time.time()+9999,paused=False,switch_seen=True,switch_push=False); ev.clear()
+crm=[True]; r.cloud.recording_switch=lambda s=None:(crm.__setitem__(0,s) if s is not None else None) or crm[0]
+e=r.Engine(lambda:None); e.rec=FR(); e._beat=lambda **k:None; threading.Thread(target=e._watch,daemon=True).start()
+apps.append("zoom.exe"); time.sleep(5); ok("button ON: call is recorded",ev==["start"])
+crm[0]=False; e._sync_switch(); time.sleep(4); ok("button OFF in the CRM: recording stops and is saved",ev==["start","stop"]); time.sleep(5); ok("button OFF: the same call is not recorded again",ev==["start","stop"])
+crm[0]=True; e._sync_switch(); time.sleep(6); ok("button ON again: records again",ev==["start","stop","start"])
+r.save_state(paused=True,switch_push=True); e._sync_switch(); time.sleep(3); ok("OFF in the recorder window: CRM follows",crm[0] is False and ev[-1]=="stop"); e._stop.set(); time.sleep(3)
 # real window
 r.save_state(refresh="x",access="y",expires_at=time.time()+9999); r.Engine.start=lambda s:None
 import socket; srv=socket.socket(); srv.bind(("127.0.0.1",0)); srv.listen()
