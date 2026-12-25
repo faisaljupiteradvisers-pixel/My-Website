@@ -549,7 +549,7 @@ const MANY = /\b(sab|sabko|sabhi|saare|sare|tamam|all|everyone)\b/i;
 
 const MORE_ORDER = new Set("save saved initial number contact phone country lead crm notes note client pe par bhai yaar sir acha achha haan han ji naam name kia kiya karein krdein krein hai ha tha austria sweden germany canada australia europe italy france poland norway finland denmark turkey dubai portugal spain belgium hungary".split(" "));
 /** Only words of an order ("isko initial message bhi kar do"), no name in it. */
-export const onlyOrder = (text) => !String(text || "").toLowerCase().split(/[^\p{L}\p{M}\d]+/u).some((w) => w && !ORDER_WORDS.has(w) && !MORE_ORDER.has(w));
+export const onlyOrder = (text) => !String(text || "").toLowerCase().split(/[^\p{L}\p{M}\d]+/u).some((w) => w && !/^\d+$/.test(w) && !ORDER_WORDS.has(w) && !MORE_ORDER.has(w));
 /** Clients whose name (or a word that sounds like it) stands in the text; the place in a saved name does not count. */
 export function mentions(text, clients) {
   const place = new Set([...place0, ...clients.flatMap((c) => nameWords(c.visa_country))]), w = nameWords(text).filter((x) => x.length > 3 && !ORDER_WORDS.has(x) && !MORE_ORDER.has(x) && !/^(meetings?|kaun|batao|bata|saath|sath|nahi|webinar|office|visit)$/.test(x));
@@ -603,6 +603,12 @@ export function onlyOrdered(j, said, talk, clients, today) {
 /** "tomorrow" in a message that is sent on another day than today: it may be wrong when it arrives. */
 export const dayWord = (text) => /\b(today|tomorrow|tonight|yesterday|day after)\b/i.test(String(text || ""));
 
+/** The visit / meeting in the CRM is on the very day the message leaves (and nothing is planned the day after): "tomorrow" becomes "today". */
+export function rightDay(text, day, today, c) {
+  const t = String(text || ""), dates = c ? new Set(planned(c).map((x) => x.date)) : new Set(), next = new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  if (!day || day === today || !dates.has(day) || dates.has(next) || /\b(today|day after)\b/i.test(t)) return t;
+  return t.replace(/\btomorrow\b/g, "today").replace(/\bTomorrow\b/g, "Today");
+}
 /** "tomorrow" in a message that leaves on `day` (not today) means the day after for the client: he is told before his yes. "" = fine. */
 export function lateWarning(text, day, today) {
   if (!day || day === today || !/\b(tomorrow|day after)\b/i.test(String(text || ""))) return "";

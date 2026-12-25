@@ -16,7 +16,7 @@ import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, transcribeGroq, realModel, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
-import { onlyDay, onlyOrdered, lateWarning, nameList, misread, dayWord, numbersBefore, asksReady, readyText, namedIn, askMiddle, pastedInitial, bareNumbers, checkNew, frameAll, frameMessage, initialTitle, readInitials, chatHistory, gapMin, notesText, notesToSelf, NOTES_MAX, sameName, repeatDays, thinkAgain, twinNote, splitOrder, cleanInitial, prepareNew, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
+import { onlyDay, rightDay, onlyOrdered, lateWarning, nameList, misread, dayWord, numbersBefore, asksReady, readyText, namedIn, askMiddle, pastedInitial, bareNumbers, checkNew, frameAll, frameMessage, initialTitle, readInitials, chatHistory, gapMin, notesText, notesToSelf, NOTES_MAX, sameName, repeatDays, thinkAgain, twinNote, splitOrder, cleanInitial, prepareNew, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -987,7 +987,11 @@ function lateWords(j: Record<string, any>, byId: Map<number, Full>, tz: string) 
   const l = j.intent === "update" ? lateOnes(j.updates, byId, tz) : [];
   return l.length ? `SYSTEM: ${l.slice(0, 5).map(({ u, day, today }) => `the message to client ${u.client_id ?? "(new)"} leaves on ${day}, not today (${today}). For the client who reads it, "today" = ${day} and "tomorrow" = ${addDays(day, 1)}.`).join(" ")} A visit or meeting on the day the message leaves is "today" in it, never "tomorrow". Check the word against the real day of the meeting or visit and give the same full answer again with the right word (and the time, when it is known).` : "";
 }
-const lateNotes = (updates: unknown, byId: Map<number, Full>, tz: string) => [...new Set(lateOnes(updates, byId, tz).map(({ u, day, today }) => lateWarning(u.message.text, day, today) as string).filter(Boolean))];
+/** Puts the word right when the CRM settles it; else a remark for him ([] = all fine). */
+const lateNotes = (updates: unknown, byId: Map<number, Full>, tz: string) => [...new Set(lateOnes(updates, byId, tz).map(({ u, day, today }) => {
+  u.message = { ...u.message, text: rightDay(u.message.text, day, today, byId.get(Number(u.client_id))) };
+  return lateWarning(u.message.text, day, today) as string;
+}).filter(Boolean))];
 
 /** Reads the command with everything around it; the model may look things up several times before it decides. */
 async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base64: string } | null; cmdId: number | null; deadline: number; scheduled?: boolean; test?: { history?: Array<Record<string, any>>; asked?: boolean } }) {
