@@ -671,10 +671,10 @@ export function dayKey(c) {
   const s = String((c && c.followup_date) || "").trim(), m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : s.slice(0, 10);
 }
-const MEETING = /\b(meetings?|mulaqat|zoom)\b/i, VISIT = /\boffice\b.{0,20}\b(visit|aa\w*|come)|\bvisit\b.{0,20}\boffice\b/i;
+const MEETING = /\b(meetings?|google meet|mulaqat|zoom)\b/i, VISIT = /\boffice\b.{0,20}\b(visit|aa\w*|come)|\bvisit\b.{0,20}\boffice\b/i;
 const stepKind = (t) => (VISIT.test(t) ? "visit" : MEETING.test(t) ? "meeting" : "");
 /** The newest line of the notes; of a planned step only its title counts, not its explanation. */
-const firstLine = (c) => { const l = String(c.discussion_notes || "").split("\n")[0]; return /^\s*\[Next Step\]/i.test(l) ? l.split(/\s+\u2014\s+/)[0] : l; };
+const firstLine = (c) => { const all = String(c.discussion_notes || "").split("\n"); let i = 0; while (/^\s*\[\d{1,2} [A-Z][a-z]{2}\]/.test(all[i] || "") && !stepKind(all[i])) i++; const l = /^\s*\[Next Step\]/i.test(all[i] || "") ? all[i] : all[0]; /* a note added later stands above the step */ return /^\s*\[Next Step\]/i.test(l) ? l.split(/\s+\u2014\s+/)[0] : l; };
 /** "visit" = he comes to the office, "meeting" = online / by appointment, "" = a normal follow-up. */
 export const kindOf = (c) => (c.is_office_visit === true ? "visit" : stepKind(firstLine(c)));
 export const isMeeting = (c) => kindOf(c) === "meeting";
