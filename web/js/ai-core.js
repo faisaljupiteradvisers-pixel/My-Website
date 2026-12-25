@@ -274,11 +274,11 @@ async function runGemini({ key, model, timeoutMs, compact, makeParts, temperatur
  * after 25 seconds, the light model works on it too and the first good answer wins. Repeated until the deadline.
  * The chosen model may think longer ("medium"): orders with several parts were only half understood with "low".
  */
-async function runGeminiFast({ key, model, temperature, deadline, parts }) {
+async function runGeminiFast({ key, model, temperature, deadline, parts, quick: simple = false }) {
   const main = model || DEFAULT_MODEL;
   const dead = new Set(); // models this key cannot use now (unknown model, limit used up)
   let lastErr = aiError("net", "Gemini took too long to answer.");
-  let level = "medium";
+  let level = simple ? "low" : "medium"; // quick = a short, simple question
   const ask = async (m) => {
     const used = m === FALLBACK_MODEL ? "low" : level;
     const generationConfig = { responseMimeType: "application/json", temperature, maxOutputTokens: 32768 };
@@ -329,9 +329,9 @@ async function runGeminiFast({ key, model, temperature, deadline, parts }) {
 }
 
 /** A plain text prompt that must answer with JSON (used by the WhatsApp agent). Same model fallback / errors as calls. */
-export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, temperature = 0.7, audio = null, deadline = 0 } = {}) {
+export async function askGeminiJson(prompt, { key, model, timeoutMs = 45000, temperature = 0.7, audio = null, deadline = 0, quick = false } = {}) {
   if (!key) throw aiError("nokey", "Add your Gemini key in Settings first.");
-  if (deadline) return runGeminiFast({ key, model, temperature, deadline, parts: audio ? [{ text: prompt }, { inline_data: { mime_type: audio.mime, data: audio.base64 } }] : [{ text: prompt }] });
+  if (deadline) return runGeminiFast({ key, model, temperature, deadline, quick, parts: audio ? [{ text: prompt }, { inline_data: { mime_type: audio.mime, data: audio.base64 } }] : [{ text: prompt }] });
   return runGemini({ key, model, timeoutMs, compact: false, temperature, makeParts: () => (audio ? [{ text: prompt }, { inline_data: { mime_type: audio.mime, data: audio.base64 } }] : [{ text: prompt }]) });
 }
 

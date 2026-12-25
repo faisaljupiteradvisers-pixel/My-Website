@@ -14,9 +14,9 @@
 //  - nothing goes to a client who wrote or was messaged in the last 20 hours; a reply cancels anything queued
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { askGeminiJson, DEFAULT_MODEL, normalizePhone, zonedToDate } from "./ai-core.js";
+import { askGeminiJson, transcribeGroq, DEFAULT_MODEL, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
-import { splitOrder, cleanInitial, prepareNew, readInitial, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
+import { splitOrder, cleanInitial, prepareNew, readInitial, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -99,8 +99,10 @@ function digitsOfJid(jid: string) {
   return String(jid || "").split("@")[0].split(":")[0].replace(/\D/g, "");
 }
 async function settingsFor(uid: string) {
-  const { data } = await db.from("user_settings").select("gemini_api_key,groq_api_key,gemini_model,consultant_name,company_name,timezone").eq("user_id", uid).maybeSingle();
-  const { data: prof } = await db.from("profiles").select("role,full_name,business_name").eq("id", uid).maybeSingle();
+  const [{ data }, { data: prof }] = await Promise.all([
+    db.from("user_settings").select("gemini_api_key,groq_api_key,gemini_model,consultant_name,company_name,timezone").eq("user_id", uid).maybeSingle(),
+    db.from("profiles").select("role,full_name,business_name").eq("id", uid).maybeSingle(),
+  ]);
   return {
     key: data?.gemini_api_key || "", groq: data?.groq_api_key || "", model: data?.gemini_model || undefined, tz: data?.timezone || "Asia/Karachi",
     me: data?.consultant_name || prof?.full_name || "", company: data?.company_name || prof?.business_name || "",
@@ -972,7 +974,7 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
       history: o.scheduled ? [] : [...(hs.data ?? [])].reverse(), drafts: waiting.map((m) => ({ ...m, when: m.status === "scheduled" && (m.send_at || m.for_followup_at) ? fmtAt(m.send_at || m.for_followup_at!) : "" })), memory: mm.data ?? [], tasks, templates: cleanTemplates(s.templates), initial: cleanInitial(s.initial_messages),
       settings: `${s.enabled ? "ON" : "OFF"}, mode ${s.mode}, max ${s.daily_cap} a day, ${s.start_hour}:00-${s.end_hour}:00, days ${s.work_days} (0 = Sunday), gap ${s.min_gap_min}-${s.max_gap_min} min, reads replies: ${s.agent_enabled}, WhatsApp ${s.conn_state}`,
       pending: asked ? String(asked.reply) : "", details, canLook, scheduled: !!o.scheduled, counts, followups,
-    }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, deadline: Date.now() + (canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>;
+    }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, quick: !sound && !asked && text.trim().split(/\s+/).length <= 8, deadline: Date.now() + (canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>;
     if (round === 0) heard = String(j.heard || "");
     // a rule or fee must not come from the model's memory
     if (j.intent === "question" && !web && canLook && needsWeb(heard || text)) { j.intent = "lookup"; j.lookup = [{ tool: "web", question: heard || text }]; }
@@ -997,6 +999,10 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   if (j.intent === "lookup" && String(j.answer || "").trim()) j.intent = "question"; // out of time for more looks: what it knows is the answer
   // today's numbers are written by code, the model only says that he asked for them
   if (j.show === "today_counts" && j.intent === "question" && counts.startsWith("TODAY:\n")) j.answer = `*Aaj ke messages*\n${counts.slice(7).split("\nEXACT COUNTS")[0]}`;
+  // which follow-ups / meetings a day has is written by code too
+  const today = local(new Date(), ai.tz).date, near = o.scheduled ? null : quickDay(heard || text);
+  const day = near !== null ? addDays(today, near) : j.show === "day_plan" && /^\d{4}-\d\d-\d\d$/.test(String(j.day)) ? String(j.day) : "";
+  if (day && !["update", "confirm", "cancel", "undo"].includes(j.intent)) { j.intent = "question"; j.answer = dayPlan(clients, day, today); }
   return { j, asked, clients, byId, slots, waiting };
 }
 
@@ -1008,11 +1014,17 @@ async function carryExtra(s: S, ai: Ai, e: ReturnType<typeof cleanExtra>, change
     if (r.data?.length) { changes.push({ type: "row_removed", table: "wa_memory", name: r.data[0].body, row: r.data[0] }); out.push(`🧠 Bhula diya: ${r.data[0].body}`); }
   }
   for (const m of e.remember) {
-    const { count } = await db.from("wa_memory").select("id", { count: "exact", head: true }).eq("owner_id", uid);
-    if ((count ?? 0) >= 150) { out.push("⚠️ Yaad-dasht bhar gayi hai. Pehle kuch purani baatein bhulane ko kahein."); break; }
+    const { data: have } = await db.from("wa_memory").select("*").eq("owner_id", uid).order("id").limit(200);
+    const twins = (have ?? []).filter((x) => sameMemory(x, m));
+    if (twins.length && twins[twins.length - 1].body === m.body) { out.push(`🧠 Yeh mujhe yaad hai: ${m.body}`); continue; }
+    if ((have ?? []).length - twins.length >= 150) { out.push("⚠️ Yaad-dasht bhar gayi hai. Pehle kuch purani baatein bhulane ko kahein."); break; }
     const r = await db.from("wa_memory").insert({ owner_id: uid, ...m }).select("id").single();
     if (r.error) out.push(`⚠️ Yaad nahi rakh saka: ${m.body}`);
-    else { changes.push({ type: "row_added", table: "wa_memory", id: r.data.id, name: m.body }); out.push(`🧠 Yaad rakhunga: ${m.body}`); }
+    else {
+      changes.push({ type: "row_added", table: "wa_memory", id: r.data.id, name: m.body }); out.push(`🧠 Yaad rakhunga: ${m.body}`);
+      // the newer wording replaces the older one (undo brings it back)
+      for (const x of twins) { const d = await db.from("wa_memory").delete().eq("id", x.id).eq("owner_id", uid).select("id"); if (d.data?.length) changes.push({ type: "row_removed", table: "wa_memory", name: x.body, row: x }); }
+    }
   }
   for (const id of e.cancel) {
     const r = await db.from("wa_tasks").update({ status: "cancelled" }).eq("id", id).eq("owner_id", uid).eq("status", "active").select("*");
@@ -1057,8 +1069,8 @@ async function runTasks(deadline: number) {
       let text = `⏰ *Yaad-dehani*\n${t.body}`;
       if (t.kind === "job") {
         job = true;
-        const { j } = await think(s as S, ai, { raw: t.body, sound: null, cmdId: null, deadline, scheduled: true });
-        text = String(j.answer || "").trim();
+        const { j, clients } = await think(s as S, ai, { raw: t.body, sound: null, cmdId: null, deadline, scheduled: true });
+        text = fullNumbers(String(j.answer || "").trim(), clients);
         if (!text) throw new Error("no report was written");
       }
       await evo(s as S, "POST", `/message/sendText/${inst(s as S)}`, { number: own, text: `${MARK} ${text}`, linkPreview: false }, 30_000);
@@ -1092,9 +1104,25 @@ async function command(s: S, d: Record<string, any>, own: string) {
   if (!ai.admin) return;
   const ins = await db.from("wa_commands").insert({ owner_id: uid, evo_id: evoId, kind: audio ? "voice" : "text", body: audio ? "" : raw.slice(0, 4000) }).select("id").single();
   if (ins.error) return; // delivered twice
-  const finish = async (status: string, reply: string, more: Record<string, unknown> = {}) => {
-    await db.from("wa_commands").update({ status, reply: reply.slice(0, 12000), ...more }).eq("id", ins.data.id);
+  let people: Full[] = [];
+  // he sees at once that the order arrived
+  const seen = evo(s, "POST", `/message/sendReaction/${inst(s)}`, { key: { remoteJid: d.key.remoteJid, fromMe: true, id: evoId }, reaction: "⏳" }, 8_000).catch(() => null);
+  const finish = async (status: string, text: string, more: Record<string, unknown> = {}) => {
+    const reply = fullNumbers(text, people);
+    await db.from("wa_commands").update({ status, reply: reply.slice(0, 12000), ms: Date.now() - t0, ...more }).eq("id", ins.data.id);
     await evo(s, "POST", `/message/sendText/${inst(s)}`, { number: own, text: `${MARK} ${reply}`, linkPreview: false }, 30_000);
+    await seen;
+    await evo(s, "POST", `/message/sendReaction/${inst(s)}`, { key: { remoteJid: d.key.remoteJid, fromMe: true, id: evoId }, reaction: status === "failed" ? "⚠️" : "✅" }, 8_000).catch(() => null);
+  };
+  // "aaj ki meetings?": answered from the CRM without the AI
+  const quick = async (words: string) => {
+    const n = quickDay(words);
+    if (n === null) return false;
+    const { data, error } = await db.from("clients").select("*").eq("owner_id", uid).limit(1000);
+    if (error) return false;
+    const today = local(new Date(), ai.tz).date;
+    await finish("answered", dayPlan((data ?? []) as Full[], addDays(today, n), today), { body: words.slice(0, 4000) });
+    return true;
   };
   try {
     // only a number: no AI needed, and the next message ("Ali ke naam se save karo") finds it again
@@ -1103,6 +1131,7 @@ async function command(s: S, d: Record<string, any>, own: string) {
       const { data: k } = await db.from("clients").select("client_name,followup_date,followup_time").eq("owner_id", uid).eq("phone", num).limit(1);
       return await finish("answered", k?.length ? `Yeh number *${k[0].client_name}* ka hai${k[0].followup_date ? `, follow-up ${k[0].followup_date} ${k[0].followup_time || ""}`.trimEnd() : ""}. Kya karna hai?` : `Number mil gaya (${num}), CRM mein nahi hai. Kis naam se save karun? Country aur follow-up bhi bata sakte hain.`);
     }
+    if (!audio && await quick(raw)) return;
     const first = audio ? null : readInitial(raw);
     if (first) {
       const { data: cur, error } = await db.from("wa_settings").select("initial_messages").eq("user_id", uid).single();
@@ -1122,7 +1151,15 @@ async function command(s: S, d: Record<string, any>, own: string) {
       if (String(m.base64).length > 18_000_000) return await finish("failed", "Voice note bohat lamba hai. Chhota bhejein.");
       sound = { mime: String(m.mimetype || audio.mimetype || "audio/ogg").split(";")[0], base64: String(m.base64) };
     }
-    const { j, asked, clients, byId, slots, waiting } = await think(s, ai, { raw, sound, cmdId: ins.data.id, deadline: t0 + 105_000 });
+    const thinking = think(s, ai, { raw, sound, cmdId: ins.data.id, deadline: t0 + 105_000 });
+    if (sound && ai.groq && sound.base64.length < 400_000) {
+      // a short voice note: its words are ready in a second or two; a simple question is then answered at once
+      const bytes = Uint8Array.from(atob(sound.base64), (x) => x.charCodeAt(0));
+      const words = await Promise.race([transcribeGroq(new Blob([bytes], { type: sound.mime }), ai.groq, 8_000).catch(() => ""), thinking.then(() => "", () => "")]);
+      if (words && await quick(String(words).replace(/\[[\d:]+\]/g, " ").replace(/\s+/g, " ").trim())) { thinking.catch(() => null); return; }
+    }
+    const { j, asked, clients, byId, slots, waiting } = await thinking;
+    people = clients;
     const heard = { body: String(sound ? j.heard || "" : raw).slice(0, 4000) };
 
     // a plain yes or no to our own question is read by code: the model sometimes takes it for a new order
