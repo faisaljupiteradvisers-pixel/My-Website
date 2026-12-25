@@ -273,6 +273,10 @@ function liveSince(iso) {
   const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
+// A recorder reports every few minutes, also during a call. Silent for longer = closed, asleep or offline: its last "recording" is no longer true.
+function stillReporting(d, now = Date.now()) {
+  return now - new Date(d.last_seen_at).getTime() < (d.platform === "android" ? 45 : 20) * 60000;
+}
 async function livePoll() {
   if (live.busy || document.visibilityState !== "visible" || !state.user || $("#appView").hidden) return;
   live.busy = true;
@@ -286,7 +290,7 @@ async function livePoll() {
     const lines = [];
     for (const d of devs.data || []) {
       const l = (d.setup || {}).live || {};
-      const fresh = l.at && Date.now() - new Date(l.at).getTime() < 3 * 3600e3;
+      const fresh = l.at && Date.now() - new Date(l.at).getTime() < 3 * 3600e3 && stillReporting(d);
       if (!fresh) continue;
       const who = l.who ? ` · ${esc(l.who)}` : "";
       if (l.state === "recording") lines.push(`<span class="ls-dot"></span><b>Recording</b> ${esc(l.source || "call")}${who} <span class="ls-time" data-since="${esc(l.since || l.at)}">${liveSince(l.since || l.at)}</span>`);
@@ -341,7 +345,7 @@ function paintRecStatus(devs) {
   const chips = [...latest.entries()].sort(([a], [b]) => (a === "PC" ? -1 : 1)).map(([kind, d]) => {
     const age = (now - new Date(d.last_seen_at).getTime()) / 60000;
     const l = (d.setup || {}).live || {};
-    const recording = l.state === "recording" && l.at && now - new Date(l.at).getTime() < 3 * 3600e3;
+    const recording = l.state === "recording" && l.at && now - new Date(l.at).getTime() < 3 * 3600e3 && stillReporting(d, now);
     const byUser = canSwitch() && !recording && (d.recording_on === false || (d.setup || {}).paused === true);
     const on = !byUser && (recording || age < (kind === "PC" ? 20 : 45));
     const st = recording ? "rec" : on ? "on" : "off";
