@@ -9,9 +9,9 @@
 // - network / Gemini hiccups retry with back-off (5 tries); quota retries every hour for a day
 // - missing / wrong key waits as "failed: nokey/key" and is re-queued when the user saves a key
 // - jobs stuck in "processing" for 10 minutes go back to the queue
-// - speed: if the user saved a Groq key, Groq Whisper (free) transcribes first and Gemini only writes the notes
-//   from the text. Groq accepts files up to 25 MB; bigger files or any Groq error silently use the Gemini audio
-//   path inside analyzeCall (so "groqkey"/"toolarge" never reach the retry logic below)
+// - completeness: Gemini listens to every recording; with a Groq key Groq Whisper writes it down too, and the notes
+//   are made from both texts (see analyzeCall). A long call that does not fit into one run is kept in call_jobs.memo
+//   ("more") and goes on in the next one
 // - a DB trigger on call_jobs (011) also calls this function right after an upload; the cron stays as backup
 // - audio is deleted keep_audio_days after the notes are made (free storage stays small)
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -26,7 +26,7 @@ const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: fal
 type Job = {
   id: number; owner_id: string; source: string; device_id: string; audio_path: string; file_name: string;
   mime: string; duration_sec: number; recorded_at: string; mode: "file" | "pc" | "mic";
-  name_hint: string; phone_hint: string; attempts: number; app: string | null;
+  name_hint: string; phone_hint: string; attempts: number; app: string | null; memo: Record<string, any> | null;
 };
 
 const minutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
@@ -59,7 +59,7 @@ async function loadAll<T>(table: string, cols: string, owner: string): Promise<T
   return out;
 }
 
-async function processJob(job: Job) {
+async function processJob(job: Job, deadline: number) {
   // account still allowed?
   const { data: prof } = await db.from("profiles").select("role,status,expires_at,full_name,business_name").eq("id", job.owner_id).single();
   const allowed = prof && (prof.role === "admin" || (prof.status !== "blocked" && new Date(prof.expires_at).getTime() > Date.now()));
@@ -92,22 +92,28 @@ async function processJob(job: Job) {
 
   const hint = [job.name_hint, job.phone_hint].filter(Boolean).join(" · ");
   let result;
+  const memo: Record<string, any> = job.memo ?? {};
   try {
     result = formatResult(await analyzeCall(blob, {
       key: s?.gemini_api_key || "", groqKey: s?.groq_api_key || "", model: s?.gemini_model, mode: job.mode,
       me: s?.consultant_name || prof?.full_name, company: s?.company_name || prof?.business_name,
       tz, slots, clientHint: hint, recordedAt: job.recorded_at, app: job.app || "",
-      timeoutMs: 70000, // stay inside the Edge Function time limit; a slow model hands over to the light one
-      compact: /could not be read/.test((job as unknown as { last_error?: string }).last_error || ""), // last reply was cut off (very long call)
+      seconds: job.duration_sec || 0, deadline, memo,
     }), { app: job.app || "", mode: job.mode });
     // The AI sometimes answers with empty JSON: ask again instead of saving a call without notes.
-    if (isEmptyResult(result)) throw Object.assign(new Error("The AI answer was empty"), { code: "net" });
+    if (isEmptyResult({ ...result, conversation: "" })) throw Object.assign(new Error("The AI answer was empty"), { code: "net" });
   } catch (e) {
     const code = (e as { code?: string }).code || "net";
+    if (code !== "more") delete memo.notes; // empty or unread notes are made again; what was heard stays
+    memo.rounds = (memo.rounds ?? 0) + 1;
+    const kept = await db.from("call_jobs").update({ memo }).eq("id", job.id);
+    if (kept.error) console.error("memo", job.id, kept.error.message);
+    // out of time: the next run goes on at once, this does not count as a failed try
+    if (code === "more" && memo.rounds < 30) return await setJob(job.id, { status: "queued", next_try_at: minutes(0), attempts: Math.max(0, job.attempts - 1), last_error: "Long call: still writing it down" });
     const msg = `${code}: ${(e as Error).message}`.slice(0, 500);
     if (code === "quota" && job.attempts < 24) await setJob(job.id, { status: "queued", next_try_at: minutes(60), last_error: msg });
     // Gemini busy / network: keep trying for about 4 hours (2, 4, 8, 16, then every 30 min)
-    else if (code === "net" && job.attempts < 12) await setJob(job.id, { status: "queued", next_try_at: minutes(Math.min(30, 2 ** job.attempts)), last_error: msg });
+    else if ((code === "net" || code === "more") && job.attempts < 12) await setJob(job.id, { status: "queued", next_try_at: minutes(Math.min(30, 2 ** job.attempts)), last_error: msg });
     else await setJob(job.id, { status: "failed", last_error: msg });
     return;
   }
@@ -117,7 +123,7 @@ async function processJob(job: Job) {
     // Short ones are deleted at once; longer ones keep their audio until the normal clean-up (in case of a retry).
     const short = (job.duration_sec || 0) < 45;
     if (short) await db.storage.from("recordings").remove([job.audio_path]);
-    await setJob(job.id, { status: "skipped", last_error: "No real conversation in this recording", audio_deleted: short });
+    await setJob(job.id, { status: "skipped", last_error: "No real conversation in this recording", audio_deleted: short, memo: null });
     return;
   }
 
@@ -151,7 +157,7 @@ async function processJob(job: Job) {
   });
   const log = await db.from("call_logs").upsert({ ...row, owner_id: job.owner_id }, { onConflict: "owner_id,recording_id" }).select("id").single();
   if (log.error) throw log.error;
-  await setJob(job.id, { status: "done", last_error: "", call_log_id: log.data.id });
+  await setJob(job.id, { status: "done", last_error: "", call_log_id: log.data.id, memo: null });
 }
 
 async function cleanup() {
@@ -178,7 +184,7 @@ async function run() {
   while (Date.now() - t0 < BUDGET_MS - 60_000) {
     const job = await claimNext();
     if (!job) break;
-    try { await processJob(job); }
+    try { await processJob(job, t0 + 132_000); }
     catch (e) {
       const msg = `net: ${(e as Error).message ?? e}`.slice(0, 500);
       console.error("job", job.id, msg);

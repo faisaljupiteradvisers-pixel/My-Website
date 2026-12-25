@@ -16,7 +16,7 @@ export function isSelfChat(d, ownerJid) {
   return [key.remoteJid, key.remoteJidAlt].some((j) => /@(s\.whatsapp\.net|c\.us)$/.test(String(j || "")) && digits(j) === own);
 }
 
-export function assistantPrompt({ now, calendar, clients, calls, processing, chats, history, slots, text, voice, drafts = [], settings = null, pending = "", details = "", memory = [], tasks = [], templates = [], initial = [], canLook = true, scheduled = false, counts = "", followups = "" }) {
+export function assistantPrompt({ now, calendar, clients, calls, processing, chats, history, slots, text, voice, drafts = [], settings = null, pending = "", details = "", memory = [], tasks = [], templates = [], initial = [], canLook = true, scheduled = false, counts = "", followups = "", frame = null }) {
   return `You are the personal AI agent of a visa consultant: his CRM, his calls, his WhatsApp chats with clients and his follow-up agent are in your hands. ${scheduled ? "This is a SCHEDULED JOB he set up earlier: look up what it needs and write the report; you cannot change anything now." : `He sends you a WhatsApp ${voice ? "VOICE NOTE (attached audio)" : "message"}, mostly in Roman Urdu / Urdu / Punjabi / English mix. Understand what he really wants, look things up as often as needed, then do it or answer it like an excellent human assistant.`}
 
 NOW: ${now}
@@ -49,7 +49,10 @@ ${tasks.map((t) => `${t.id} | ${t.kind}${t.client_id ? ` to client ${t.client_id
 HIS OWN STANDARD MESSAGES (number | text):
 ${templates.map((t, i) => `${i + 1} | ${String(t).replace(/\s+/g, " ").slice(0, 200)}`).join("\n") || "(none: the follow-up agent writes each message itself)"}
 
-HIS INITIAL MESSAGES FOR NEW LEADS (country | text):
+${frame && (frame.start || frame.end) ? `HIS FIXED FORM FOR MESSAGES TO CLIENTS (the system adds these lines itself, exactly like this)
+TOP:\n${frame.start || "(none)"}\nMIDDLE: the only part you write\nBOTTOM:\n${frame.end || "(none)"}
+
+` : ""}HIS INITIAL MESSAGES FOR NEW LEADS (country | text):
 ${initial.map((x) => `${x.country} | ${String(x.text).replace(/\s+/g, " ").slice(0, 1000)}`).join("\n") || "(none saved yet)"}
 
 EARLIER IN THIS CHAT (oldest first; one running conversation with him, older parts: lookup "my_chat"):
@@ -74,7 +77,7 @@ Answer JSON only:
    "name": "", "phone": "", "country": "",
    "clear_webinar": false,
    "followup_done": false,
-   "message": {"text": "...", "send": "now | at | followup | ask", "at": {"date": "YYYY-MM-DD", "time": "h:mm AM/PM"}, "replace": null, "repeat_days": null, "gap_min": null},
+   "message": {"about": "his own words that say WHAT this message must say, copied from his command or from the chat; \"\" when he only said that a message / follow-up must go and nothing about its content; \"khud\" when he told you to write it yourself", "text": "...", "send": "now | at | followup | ask", "at": {"date": "YYYY-MM-DD", "time": "h:mm AM/PM"}, "replace": null, "repeat_days": null, "gap_min": null, "as_is": false},
    "notes_of": null,
    "initial": "", "save_contact": false,
    "waiting_message": "", "waiting_id": null,
@@ -109,25 +112,28 @@ RULES
 - status "Done" only if he says the case is finished / the client is not interested / stop following up.
 - name / phone / country: only when he wants that saved value changed.
 - followup_done: true when he says a follow-up is finished but the case goes on (the CRM then moves to its next planned step).
-- message: a WhatsApp message to that client, ONLY when he orders one; never add a message he did not ask for. If he dictates the wording, keep his wording and language and fix only spelling; if he only says what it should be about, write 2-4 short, warm, professional English sentences from the facts you have. Never invent facts. The system shows him the text and the time and waits for his "haan", so never ask for that yourself.
+- message: a WhatsApp message to that client, ONLY when he orders one; never add a message he did not ask for. He tells you, mostly in Urdu / Roman Urdu, what this client's message must say: "text" is that in correct, professional, natural ENGLISH. Keep EVERY point he said, in his order and with his meaning; add nothing of your own (no "options according to your profile" when he did not say it) and leave nothing out. Give each separate point its own line or short paragraph. Write from him to the client ("I", "you"). ${frame && (frame.start || frame.end) ? "Write only the MIDDLE: no greeting, no \"hope you are doing well\", no regards, no name; the system adds TOP and BOTTOM." : ""} "as_is": true only when he says to send exactly his own words / his language, or without greeting and name. If he orders a follow-up message but says nothing about its content, do not make it up: intent "unclear" and ask "Beech mein kya likhna hai?" with the client's name (unless he says "khud likh do": then 2-4 sentences from the facts you have). Never invent facts. The system shows him the text and the time and waits for his "haan", so never ask for that yourself.
+- "message bana kar rakh lo / ready rakho" for a client = message.send "at" when he names the time, else "followup" (his follow-up). It is not something to remember. Only what stands under WHATSAPP MESSAGES WAITING is really prepared: when he asks which message is ready for a client and none is there, say clearly that none is set and offer to make it; never take one from the old chat.
 - message.send: "now" = he wants it out right away (abhi, foran, bhej do, send). "at" = he names a day or time for the message; put it in "at" ("aadhe ghante baad" = NOW plus 30 minutes). "followup" = he says it should go at the follow-up time. "ask" = he gave no hint when. A time for the MESSAGE is not a follow-up: fill "followup" only if he also wants the follow-up set or moved. "repeat_days": 1-30 when the SAME message has to go again every few days until the client replies ("har 3 din baad", "har hafte" = 7): the first one goes as "send" says, the system repeats it and stops by itself when the client writes; never make a reminder for that. "gap_min": the minutes he wants between messages to many clients ("5 5 minute baad" = 5; seconds = 1), the same number in each update. "replace": the message id from WHATSAPP MESSAGES WAITING when he changes the text or time of that waiting message; then send the full message again. A second, different message for the same client is not a replacement: null.
-- notes_of: he wants the CRM notes / details of one client SENT to another person ("Ali ke notes Iqra ko bhej do"): client_id = the person who RECEIVES it, said_name = the receiver's name, notes_of = id of the client whose notes they are, message = {"text": "", "send": "now"}. The system puts in the real notes word for word and asks for his "haan". Never write such notes yourself. The receiver must be in CLIENTS; if not, ask for the number.
+- notes_of: he wants the CRM notes / details of one client SENT to another person ("Ali ke notes Iqra ko bhej do"): client_id = the person who RECEIVES it, said_name = the receiver's name, notes_of = id of the client whose notes they are, message = {"text": "", "send": "now"}. The system puts in the real notes word for word and asks for his "haan". Never write such notes yourself. notes_of and client_id are never the same client: "yahan likh do", or yes to your offer to write them here, is show "notes" instead. The receiver must be in CLIENTS; if not, ask for the number.
 - When a name fits two entries of CLIENTS (saved twice), take the one that he means by the chat or notes; for a receiver of a message ask which number if nothing tells them apart.
 - waiting_message: "approve" or "skip" (rok do, cancel) for a message in WHATSAPP MESSAGES WAITING, with its message id in "waiting_id". To change its text use "message".
 - delete: true only if he clearly says to delete the client from the CRM.
 - Bulk orders ("kal ke saare follow-ups parson kar do"): one update per matching client, at most 40.
-- settings: null, or only the values he wants changed: {"enabled": true/false, "mode": "manual|draft|auto" (manual = no message unless he orders it, draft = messages for due follow-ups are written for his approval, auto = sent without asking), "daily_cap": 8, "start_hour": 10, "end_hour": 19, "min_gap_min": 8, "max_gap_min": 35, "work_days": "1,2,3,4,5,6" (0 = Sunday), "agent_enabled": true/false (reading client replies), "style_notes": "tone / samples for AI-written messages", "signoff": "", "remove_message": number of a standard message, "add_message": "a new text for his own standard follow-up messages; {name} and {country} are placeholders"}. With settings only, intent is "update" and updates is [].
+- settings: null, or only the values he wants changed: {"enabled": true/false, "mode": "manual|draft|auto" (manual = no message unless he orders it, draft = messages for due follow-ups are written for his approval, auto = sent without asking), "daily_cap": 8, "start_hour": 10, "end_hour": 19, "min_gap_min": 8, "max_gap_min": 35, "work_days": "1,2,3,4,5,6" (0 = Sunday), "agent_enabled": true/false (reading client replies), "style_notes": "tone / samples for AI-written messages", "signoff": "", "msg_start": "the fixed TOP lines", "msg_end": "the fixed BOTTOM lines" (only when he changes this form; bold = *stars* around each single line), "remove_message": number of a standard message, "add_message": "a new text for his own standard follow-up messages; {name} and {country} are placeholders"}. With settings only, intent is "update" and updates is [].
 - One order often has several parts ("bhej do aur done bhi kar do aur hafte baad follow-up rakho"). Carry out EVERY part. Before you answer, go through his words once more and check that each part is in the JSON.
 - Only a message to a client waits for his "haan"; the system asks for it. Everything else he orders (save, change, delete, follow-up, notes, reminders, settings) is done at once: never ask "kar dun?" for it. Ask only when you do not know which client or what he means.
 - confirm / cancel: only as his answer to YOU JUST ASKED HIM TO CONFIRM THIS. If he says yes AND orders something more ("haan bhej do aur done bhi kar do"), use intent "confirm" and put ONLY the additional orders in updates / tasks / remember; never repeat what was already asked. If he changes the text, time or clients instead, send the full corrected updates with intent "update".
 - He often sends a bare phone number first and says the name in the next message (or the other way round). That number belongs to this client: put it in create.phone, or in "phone" when the client was just created without a number.
 - initial: the country whose INITIAL MESSAGE this client gets ("isko Austria ka initial message kar do / drop kar do"). Fill only the country; the system puts in the saved text word for word, so leave "message" null (or only {"send": "at", "at": {...}} when he names a time). Fill it also when no message is saved for that country: the system then tells him. To store or change an initial message he writes: "Austria ka initial message: <the text>".
+- NUMBERS ONE BY ONE: he often sends several bare numbers and then one order for all of them ("in sab ko Austria ka initial message kar do"). Make one update for EACH number he sent since his last other order: client_id when the number is in CLIENTS, else create = {"name": the name he gave or "", "phone": the number copied digit by digit from his message, "country": ...}. A missing name is no reason to ask, a missing country for "initial" is.
 - save_contact: true when he says to save the client / the number ("save bhi kar do", "WhatsApp mein save karo"). His phone app saves it with name, country and the date of today; put the plain name in create.name (or the client_id) and the country in create.country / "country". A typical order is one pasted number and then: "isko Austria ka initial message kar do aur Salman ke naam se save kar do" = create + initial + save_contact.
 - "kal isi time" = tomorrow at the time of NOW. Always take the year from the CALENDAR.
 - cannot: every part of the order that you have no field for, in one short Roman Urdu line, never left out silently. You can NOT: see calls with numbers that are not in the CRM (ask him for the number), delete or rename a contact in his phone, see his WhatsApp calls, send files / pictures / voice notes. Else "".
 - PHONE NUMBERS: you only see the last 4 digits. NEVER write a phone number yourself, not even partly: right after a client's name write {#ID} with his client id (example: "Ali Raza {#123}"), the system puts the full number there. Do this whenever you name a client in "answer" or "ask".
 - MEETINGS: an open follow-up marked "meeting" under FOLLOW-UPS BY DAY is a meeting. When he asks for his meetings, never say there is none while one is marked, and never call it "not formal".
 - show "day_plan" with "day": "YYYY-MM-DD" (intent question, answer ""): when he asks which or how many follow-ups or meetings a day has. The system writes the exact list with full numbers.
+- show "waiting" with "show_ids": [client ids] (intent question, answer ""): when he asks which message is prepared, ready or set for a client ("jo message bana kar rakha hai dikhao"). The system shows the real one, or says that none is set.
 - show "notes" with "show_ids": [client ids, at most 5] (intent question, answer ""): when he wants to SEE the CRM notes / details of a client here ("notes yahan likh do", "Ali ke notes dikhao"). The system writes the real, complete notes. For a question about the notes, or a summary, use the "client" lookup instead.
 - Give the result in this same answer. Never promise to do, check or send something later ("abhi bhejta hoon", "theek karke pesh karta hoon"): nothing happens after your answer. If he says yes to an offer of yours and YOU JUST ASKED HIM TO CONFIRM THIS is not shown, do what you offered (question, lookup or update), never "confirm".
 - lookup: ${canLook ? `whenever the lists above are not enough, use intent "lookup" with 1-5 of these; you then get the results and are asked again (several rounds are possible). Prefer looking up over saying you do not know:
@@ -181,15 +187,116 @@ export function thinkAgain(j, said, asked) {
   return "";
 }
 
-/** The CRM notes of a client as they stand, for WhatsApp. lastCall = notes of the newest call, used when the CRM notes do not have them. */
-export function notesText(c, lastCall = "") {
-  const tidy = (x) => String(x || "").replace(/\r/g, "").replace(/\*\*/g, "*").replace(/\n{3,}/g, "\n\n").trim();
-  const notes = tidy(c.discussion_notes), call = tidy(lastCall), flat = (x) => x.replace(/[\s*]+/g, " ");
-  const body = [notes, call && !flat(notes).includes(flat(call).slice(0, 80)) ? `*Last call:*\n${call}` : ""].filter(Boolean).join("\n\n");
-  if (!body) return "";
-  const head = [`*${c.client_name}*`, c.visa_country ? `Country: ${c.visa_country}` : "", c.status === "Pending" && c.followup_date ? `Follow-up: ${c.followup_date} ${c.followup_time || ""}`.trim() : ""].filter(Boolean).join("\n");
-  const all = `${head}\n\n${body}`;
-  return all.length > 3900 ? `${all.slice(0, 3880)}…` : all;
+/** Entries that carry the same name (saved twice, e.g. with two numbers). Place names in the name do not count. */
+export function sameName(c, clients) {
+  const place = new Set([...place0, ...clients.flatMap((x) => nameWords(x.visa_country))]), key = (x) => nameWords(x.client_name).filter((w) => !place.has(w)).join(" "), k = key(c);
+  return k.includes(" ") ? clients.filter((x) => x.id !== c.id && key(x) === k) : []; // one word ("Ali") is too little to say it is the same person
+}
+const place0 = "austria sweden germany canada australia europe italy france poland norway finland denmark turkey dubai portugal spain belgium hungary".split(" ");
+
+export const NOTES_MAX = 20000;
+/**
+ * Everything the CRM holds about a client, word for word, for WhatsApp: the CRM notes, then the notes of EVERY call, newest first, with its date.
+ * list = [{ c, calls }]: the client first, then the other entries with the same name.
+ */
+export function notesText(list, tz = "Asia/Karachi") {
+  const tidy = (x) => String(x || "").replace(/\r/g, "").replace(/\*\*/g, "*").replace(/\n{3,}/g, "\n\n").trim(), flat = (x) => x.replace(/[\s*]+/g, " ").trim();
+  const c = list[0].c, notes = [], seen = [];
+  const add = (x, to) => { const f = flat(x); if (!f || seen.some((s) => s.includes(f))) return false; seen.push(f); to?.push(x); return true; };
+  for (const { c: k } of list) add(tidy(k.discussion_notes), notes);
+  const day = new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short", year: "numeric" });
+  const calls = list.flatMap((x) => x.calls || []).sort((x, y) => String(y.call_date).localeCompare(String(x.call_date)))
+    .map((k) => ({ k, t: tidy(k.crm_notes) })).filter(({ t }) => add(t))
+    .map(({ k, t }) => `*📞 Call: ${day.format(new Date(k.call_date))}${k.duration_sec >= 60 ? ` (${Math.round(k.duration_sec / 60)} min)` : ""}*\n${t}`);
+  if (!notes.length && !calls.length) return "";
+  const land = list.map((x) => x.c.visa_country).find(Boolean);
+  const head = [`*${c.client_name}*`, land ? `Country: ${land}` : "", c.status === "Pending" && c.followup_date ? `Follow-up: ${c.followup_date} ${c.followup_time || ""}`.trim() : ""].filter(Boolean).join("\n");
+  const all = [head, ...calls, notes.length ? `*📝 CRM notes*\n${notes.join("\n\n")}` : ""].filter(Boolean).join("\n\n———\n\n");
+  return all.length > NOTES_MAX ? `${all.slice(0, NOTES_MAX - 60)}…\n\n(Is se purane notes CRM mein hain)` : all;
+}
+
+const GREET = /^[\s*_]*(?:(?:jee\s+|ji\s+)?as+al+a+m\w*(?:[\s,'’-]*(?:o|u|wa)?[\s,'’-]*al+ai?kum\w*)?|as+alam\S*|salam|aoa|hello|hi|dear|good (?:morning|afternoon|evening)|(?:i )?hope (?:that )?(?:you(?:'re|’re| are)?|this)[^.!?\n]*)(?:[ ,]+(?:sir|madam|dear))*[\s*_]*(?:[.!,?\n]+[\s*_]*|$)/i;
+const BYE = /\n[\s*_]*(?:(?:best|kind|warm)\s+)?regards?\b[\s\S]{0,160}$/i;
+/** His fixed first and last lines around the text; a greeting or signature the AI wrote anyway is taken off first. */
+export function frameMessage(text, { start = "", end = "" } = {}) {
+  let t = String(text || "").trim();
+  if (!t || (!start.trim() && !end.trim())) return t;
+  if (start.trim()) for (let i = 0; i < 5; i++) { const m = t.match(GREET); if (!m || !m[0].trim()) break; const rest = t.slice(m[0].length).trim(); if (!rest) break; t = rest; }
+  if (end.trim()) t = t.replace(BYE, "").trim() || t;
+  t = t.replace(/^[a-z]/, (x) => x.toUpperCase());
+  return [start.trim(), t, end.trim()].filter(Boolean).join("\n\n");
+}
+/** Every ordered message gets his form, except initial messages, CRM notes and "exactly my words". */
+export const frameAll = (updates, frame) => updates.map((u) => (u && u.message && String(u.message.text || "").trim() && u.message.as_is !== true && !u.initial && !u.notes_of ? { ...u, message: { ...u.message, text: frameMessage(u.message.text, frame) } } : u));
+
+/** All phone numbers in a text; several in one message, one per line or with commas. */
+export const numbersIn = (text) => [...new Set((String(text || "").match(/\+?\d[\d ().-]{7,18}\d/g) || []).map((x) => normalizePhone(x)).filter((x) => x.length >= 10))];
+/** A message that holds only numbers (two or more). */
+export const bareNumbers = (text) => { const l = numbersIn(text); return l.length > 1 && !/\p{L}/u.test(String(text)) ? l : []; };
+/** New clients without a name get one; a number that he never wrote is taken out: one wrong digit would write to a stranger. */
+export function checkNew(updates, said) {
+  const known = new Set(said.flatMap(numbersIn)), problems = [];
+  const out = updates.map((x) => {
+    const u = { ...x }, bad = (p) => { const n = normalizePhone(p); return !!n && !known.has(n); };
+    if (u.create && bad(u.create.phone)) { problems.push(`⚠️ Number ${u.create.phone} aap ke message mein nahi mila, is liye istemal nahi kiya. Number dobara likh dein.`); u.create = { ...u.create, phone: "" }; }
+    if (bad(u.phone)) { problems.push(`⚠️ Number ${u.phone} aap ke message mein nahi mila, is liye istemal nahi kiya. Number dobara likh dein.`); u.phone = ""; }
+    const n = u.create && normalizePhone(u.create.phone);
+    if (n && !String(u.create.name || "").trim()) u.create = { ...u.create, name: `Lead ${n.slice(-4)}` };
+    return u;
+  });
+  return { updates: out, problems };
+}
+
+// words of the order itself ("Tariq ko follow up message bhej do"): they say nothing about the content
+const ORDER_WORDS = new Set("follow up followup followups message messages msg massage massages masage send sent bhej bhejo bhejna bhejdo bhej dena do de dena dein kar karo karna kardo kr kro krdo krna ko ka ki ke k se sy a an the to for of him her them this client clients sab in inko unko isko usko is us ye yeh wo woh ek aik ak abhi aaj aj kal now today tomorrow please plz bhi bana banao bnao bnado ready tayyar rakho rakh lo aur or and wala wali".split(" "));
+const saysNothing = (about, names) => { const own = new Set(names.flatMap((n) => nameWords(n))); return !String(about).toLowerCase().split(/[^\p{L}\p{M}\d]+/u).some((w) => w && !ORDER_WORDS.has(w) && !own.has(w)); };
+/** He ordered a message but not what it says: he is asked, the model's own text is not used. "" = nothing is missing. */
+export function askMiddle(j, byId) {
+  if (j.intent !== "update" || !Array.isArray(j.updates)) return "";
+  const open = j.updates.filter((u) => u && u.message && typeof u.message.about === "string" && saysNothing(u.message.about, [u.said_name, (byId.get(Number(u.client_id)) || {}).client_name, u.create && u.create.name].map((x) => String(x || ""))) && !u.message.as_is && !u.message.replace && !u.initial && !u.notes_of);
+  if (!open.length) return "";
+  const names = open.map((u) => (byId.get(Number(u.client_id)) || {}).client_name || (u.create && u.create.name) || u.said_name).filter(Boolean);
+  return `✍️ ${names.slice(0, 15).map((n) => `*${n}*`).join(", ") || "Client"} ko message mein beech mein kya likhna hai? Urdu mein bata dein, main English bana kar pehle aap ko dikhaunga.\n(Abhi kuch nahi kiya. Mujh se likhwana ho to "khud likh do" likhein.)`;
+}
+/** Numbers he sent alone, one after the other, right before this command (oldest first). turns = the chat, oldest first. */
+export function numbersBefore(turns) {
+  const out = [];
+  for (const h of [...turns].reverse()) { const b = String(h.body || ""), l = /\p{L}/u.test(b) ? [] : numbersIn(b); if (!l.length) break; out.unshift(...l); }
+  return [...new Set(out)].slice(-40);
+}
+/** "Which message have you prepared for ...?" */
+export const asksReady = (text) => { const t = String(text || ""); return /\b(message|messages|msg|massage|masage)\b/i.test(t) && /\b(dikha\w*|kaun ?s[ae]|kon ?s[ae]|kya|show|which)\b/i.test(t) && /\b(ban[ay]?a? ?(?:kar|kr|ke|k)|bna ?(?:kar|kr|ke|k)|ready|tayy?ar|set|schedule\w*)\b/i.test(t) && /\b(rakh\w*|ready|tayy?ar|set|schedule\w*)\b/i.test(t); };
+/** The messages really waiting for these clients, word for word. rows = [{client_id, body, when}] */
+export function readyText(ids, rows, byId) {
+  return ids.map((id) => {
+    const c = byId.get(Number(id)), mine = rows.filter((r) => Number(r.client_id) === Number(id));
+    return mine.length ? mine.map((r) => `🕒 *${c.client_name}* {#${c.id}}, ${r.when || "aap ki ijazat ka intezar"}:\n\n${r.body}`).join("\n\n———\n\n")
+      : `*${c.client_name}* {#${c.id}} ke liye abhi koi message bana kar nahi rakha hua. Batayein kya likhna hai aur kab bhejna hai, main bana kar aap ko dikhata hun.`;
+  }).join("\n\n══════\n\n");
+}
+/** Clients whose whole name (without the place in it) stands in the text. */
+export function namedIn(text, clients) {
+  const w = new Set(nameWords(text)), place = new Set([...place0, ...clients.flatMap((c) => nameWords(c.visa_country))]);
+  return clients.filter((c) => { const k = nameWords(c.client_name).filter((x) => !place.has(x)); return k.length > 0 && k.every((x) => w.has(x)); });
+}
+
+/** We asked for a country's initial message and he pasted it without a title: the country, else "". */
+export function pastedInitial(reply, text) {
+  const m = String(reply || "").match(/^(.{2,40}?) ka initial message save nahi hai/m), t = String(text || "").trim();
+  return m && t.length >= 80 && t.includes("\n") ? m[1].replace(/[*]/g, "").trim() : "";
+}
+
+/** A client never gets his own CRM notes (they are written about him, not for him): such an order becomes "show them here". */
+export function notesToSelf(j, byId) {
+  const ups = Array.isArray(j.updates) ? j.updates : [], own = (u) => {
+    const from = byId.get(Number(u && u.notes_of)), to = byId.get(Number(u && u.client_id));
+    return !!from && (!to ? !(u.create && u.create.name) : to.id === from.id || to.phone === from.phone || sameName(from, [to]).length > 0);
+  };
+  const bad = ups.filter(own);
+  if (!bad.length) return j;
+  const rest = ups.filter((u) => !own(u)), out = { ...j, updates: rest };
+  return rest.length || (Array.isArray(j.tasks) && j.tasks.length) ? { ...out, cannot: [j.cannot, "client ko us ke apne CRM notes nahi bheje, batayein kis ko bhejne hain"].filter(Boolean).join("; ") }
+    : { ...out, intent: "question", show: "notes", show_ids: [...new Set(bad.map((u) => Number(u.notes_of)))], answer: "" };
 }
 
 /** Repeat every n days (0 = once); minutes between messages to many (0 = the agent's own gaps, never under 2: WhatsApp blocks faster ones). */
@@ -309,7 +416,11 @@ export function confirmText(updates, settings, byId, tz = "Asia/Karachi", all = 
   const now = updates.filter((u) => u.delete !== true && u.message && u.message.send === "now" && String(u.message.text || "").trim());
   const gap = gapMin(now), again = (u) => (repeatDays(u) ? `\n🔁 Phir har ${repeatDays(u)} din baad yehi message, jab tak client reply na kare` : "");
   if (now.length > MAX_NOW) out.push(`${now.length} clients ko message, ${gap ? `abhi se, har ${gap} minute baad ek` : "ek ek kar ke waqfe se (aap ke working hours aur rozana limit ke andar)"}:`);
+  // one text for all: the names, then the text once
+  const same = now.length > MAX_NOW && new Set(now.map((u) => `${String(u.message.text).trim()}|${repeatDays(u)}`)).size === 1;
+  if (same) out.push(`${now.map((u) => `📤 ${who(u)}`).join("\n")}\n\n"${String(now[0].message.text).trim()}"${again(now[0])}`);
   for (const u of updates) {
+    if (same && now.includes(u)) continue;
     if (u.delete === true) { if (all) out.push(`🗑 ${who(u)} ko CRM se delete karna`); }
     else if (now.length > MAX_NOW && now.includes(u)) out.push(`📤 ${who(u)}:\n"${String(u.message.text).trim()}"${again(u)}`);
     else if (now.includes(u)) out.push(`📤 ${who(u)} ko abhi bhejna:\n"${String(u.message.text).trim()}"${again(u)}`);
@@ -338,6 +449,8 @@ export function cleanSettings(x) {
   if (typeof x.work_days === "string" && /^[0-6](,[0-6]){0,6}$/.test(x.work_days.replace(/\s/g, ""))) out.work_days = x.work_days.replace(/\s/g, "");
   if (typeof x.agent_enabled === "boolean") out.agent_enabled = x.agent_enabled;
   if (typeof x.style_notes === "string" && x.style_notes.trim()) out.style_notes = x.style_notes.trim().slice(0, 3000);
+  // bold does not reach over a line break in WhatsApp: every line gets its own stars
+  for (const k of ["msg_start", "msg_end"]) if (typeof x[k] === "string" && x[k].trim()) out[k] = x[k].trim().replace(/\*([^*]+)\*/g, (_, t) => t.split("\n").map((l) => (l.trim() ? `*${l.trim()}*` : l)).join("\n")).slice(0, 400);
   if (typeof x.signoff === "string" && x.signoff.trim()) out.signoff = x.signoff.trim().slice(0, 200);
   return out;
 }
@@ -426,7 +539,7 @@ export const NOT_A_NAME = new Set("jan feb mar apr may jun jul aug sep sept oct 
 export const nameWords = (t) => (String(t || "").match(/[a-z]{3,}/gi) || []).map((w) => w.toLowerCase()).filter((w) => !NOT_A_NAME.has(w));
 const alike = (a, b) => a === b || (sound(a) === sound(b) && sound(a).length > 1);
 // he points at somebody without a name, or at many
-const POINTS = /\b(us|usko|uska|uski|uske|usey|usay|use|un|unko|unka|unki|unhe|unhein|is|isko|iska|iski|iske|isse|ye|yeh|yehi|wo|woh|wohi|jis|jin|jo|abhi|wala|wale|wali|sab|sabko|saare|sare|tamam|dono|donon|teeno|this|that|him|her|them|all|both|last|latest)\b/i;
+const POINTS = /\b(in|inko|inhe|inhein|inka|us|usko|uska|uski|uske|usey|usay|use|un|unko|unka|unki|unhe|unhein|is|isko|iska|iski|iske|isse|ye|yeh|yehi|wo|woh|wohi|jis|jin|jo|abhi|wala|wale|wali|sab|sabko|saare|sare|tamam|dono|donon|teeno|this|that|him|her|them|all|both|last|latest)\b/i;
 
 // "sab ko", "in sab": the clients come from the list before, their names are not in his words
 const MANY = /\b(sab|sabko|sabhi|saare|sare|tamam|all|everyone)\b/i;
@@ -640,6 +753,28 @@ export function readInitial(text) {
   const m = String(text || "").trim().match(/^(?:save\s+|ye\s+|yeh\s+)?([\p{L}][\p{L} ]{1,30}?)\s+(?:(?:ka|ki|ke|k|wala)\s+)?initial\s*(?:message|messge|massage|masage|msg|mesage)?(?:\s+(?:ye|yeh|hai|ha|save|karo|kro|kar|lo|do))*\s*(?:[:：]|\n)\s*([\s\S]+)$/iu);
   const body = m ? m[2].trim() : "";
   return m && body.length >= 15 ? { country: m[1].trim().replace(/(^|\s)\p{L}/gu, (x) => x.toUpperCase()), text: body.slice(0, 2000), cut: body.length > 2000 } : null;
+}
+
+const HEAD = /^(?:save\s+|ye\s+|yeh\s+)?([\p{L}][\p{L} ]{1,30}?)\s+(?:(?:ka|ki|ke|k|wala)\s+)?initial\s*(?:message|messge|massage|masage|msg|mesage)?(?:\s+(?:ye|yeh|hai|ha|h|save))*\s*([:：-]?)\s*(.*)$/iu;
+const headLand = (line) => {
+  const m = String(line || "").replace(/[*_]/g, "").trim().match(HEAD), c = m ? m[1].trim() : "";
+  return m && !/\b(isko|usko|inko|unko|is|us|in|un|ko|sab|mera|mere|wahi|yahi|client|new)\b/i.test(c) ? { country: c.replace(/(^|\s)\p{L}/gu, (x) => x.toUpperCase()), colon: !!m[2], rest: m[3].trim() } : null;
+};
+/** Only the title "Austria ka initial message": the text comes in the next message (e.g. picked with "/" in WhatsApp). */
+export function initialTitle(text) {
+  const t = String(text || "").trim(), h = t.includes("\n") ? null : headLand(t);
+  return h && !h.rest ? h.country : "";
+}
+/** One or many initial messages in one text, each under its own title line. */
+export function readInitials(text) {
+  const lines = String(text || "").replace(/\r/g, "").split("\n"), out = [];
+  for (const line of lines) {
+    const h = headLand(line);
+    if (h && (h.colon || !h.rest)) out.push({ country: h.country, lines: h.rest ? [h.rest] : [] });
+    else if (out.length) out[out.length - 1].lines.push(line);
+    else if (line.trim()) return []; // something else stands first: an order, not a list
+  }
+  return out.map((x) => { const t = x.lines.join("\n").trim(); return { country: x.country, text: t.slice(0, 4000), cut: t.length > 4000 }; }).filter((x) => x.text.length >= 15);
 }
 
 /** Puts the saved first message, the country and the contact name into the order. missing = countries without a saved message. */

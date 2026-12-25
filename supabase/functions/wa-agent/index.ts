@@ -16,7 +16,7 @@ import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { askGeminiJson, transcribeGroq, DEFAULT_MODEL, normalizePhone, zonedToDate } from "./ai-core.js";
 import { cleanTemplates, nameWarning, pickTemplate } from "./templates.js";
-import { chatHistory, gapMin, notesText, repeatDays, thinkAgain, twinNote, splitOrder, cleanInitial, prepareNew, readInitial, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
+import { numbersBefore, asksReady, readyText, namedIn, askMiddle, pastedInitial, bareNumbers, checkNew, frameAll, frameMessage, initialTitle, readInitials, chatHistory, gapMin, notesText, notesToSelf, NOTES_MAX, sameName, repeatDays, thinkAgain, twinNote, splitOrder, cleanInitial, prepareNew, addToConfirmed, assistantPrompt, bareNumber, canUndo, fillNumber, cleanExtra, todayCounts, wrongClient, yesNo, needsWeb, followupDays, quickDay, dayPlan, fullNumbers, sameMemory, uniqueMemory, messageTime, askTime, withoutNames, cleanSettings, confirmText, hasExtra, isSelfChat, MARK, MAX_NOW, nextRun, planUpdate, searchWords, snippet } from "./assistant.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -38,7 +38,7 @@ type S = {
   user_id: string; enabled: boolean; enabled_at: string | null; mode: "draft" | "auto"; agent_enabled: boolean;
   evo_url: string; evo_key: string; instance: string; webhook_token: string; daily_cap: number;
   start_hour: number; end_hour: number; min_gap_min: number; max_gap_min: number; work_days: string;
-  style_notes: string; signoff: string; conn_state: string; last_error: string;
+  style_notes: string; signoff: string; msg_start?: string; msg_end?: string; conn_state: string; last_error: string;
   rules?: string[]; // "remember this" about messages to clients (wa_memory, kind message)
   initial_messages?: Array<{ country: string; text: string }>; // first message to a new lead, per country
   templates?: string[]; // the user's own messages; when present they are used instead of AI-written ones
@@ -160,6 +160,8 @@ async function evoState(s: S) {
   }
 }
 
+const frameOf = (s: S) => ({ start: s.msg_start || "", end: s.msg_end || "" });
+
 // ---------------------------------------------------------------- AI: write one follow-up message
 async function recentOthers(uid: string) {
   // what went to OTHER clients lately: every message must look different (WhatsApp flags look-alike texts)
@@ -209,12 +211,12 @@ RULES
 - If you greet, it fits the ${partOfDay}. No "Dear Sir/Madam", no hashtags, no links, at most one emoji (usually none).
 - Never say or hint that it is automated, a reminder system or AI.
 - End with a soft question or a clear easy next step.
-${s.signoff ? `- End with this sign-off on its own line: ${s.signoff}` : "- No formal signature."}
+${s.msg_start || s.msg_end ? "- Write ONLY the middle part: no greeting, no name line, no \"hope you are well\", no closing words, no signature. The system puts the consultant's fixed first and last lines around it." : s.signoff ? `- End with this sign-off on its own line: ${s.signoff}` : "- No formal signature."}
 - If the record shows the client is not interested, asked not to be contacted, the case is closed, or there is nothing sensible to follow up, set "skip": true.
 
 Answer JSON only: {"message": "...", "skip": false, "reason": "short reason if skip"}`;
   const j = await askGeminiJson(prompt, { key: ai.key, model: ai.model, temperature: 0.9 });
-  return { message: String(j.message || "").trim(), skip: !!j.skip, reason: String(j.reason || "") };
+  return { message: frameMessage(j.message, frameOf(s)), skip: !!j.skip, reason: String(j.reason || "") };
 }
 
 // ---------------------------------------------------------------- AI: read a reply and decide the next follow-up
@@ -676,7 +678,7 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
         }
       }
     }
-    const text = String(u.message?.text || "").trim().slice(0, 4000);
+    const text = String(u.message?.text || "").trim().slice(0, NOTES_MAX);
     const phone = linkedPhone(cl.phone);
     // the same message again every few days until the client replies; one per client, the newer order counts
     const again = async (first: Date) => {
@@ -786,7 +788,7 @@ async function carryOut(s: S, tz: string, slots: string[], clients: Full[], wait
     if (r.error) out.push(`Settings save nahi hui (${r.error.message})`);
     else {
       changes.push({ type: "settings", before: old });
-      const names: Record<string, string> = { enabled: "Agent", mode: "Mode", daily_cap: "Rozana limit", start_hour: "Shuru ka waqt", end_hour: "Khatam ka waqt", min_gap_min: "Kam se kam waqfa (min)", max_gap_min: "Zyada se zyada waqfa (min)", work_days: "Kaam ke din (0 = Sunday)", agent_enabled: "Replies parhna", style_notes: "Message ka andaz", signoff: "Sign-off" };
+      const names: Record<string, string> = { enabled: "Agent", mode: "Mode", daily_cap: "Rozana limit", start_hour: "Shuru ka waqt", end_hour: "Khatam ka waqt", min_gap_min: "Kam se kam waqfa (min)", max_gap_min: "Zyada se zyada waqfa (min)", work_days: "Kaam ke din (0 = Sunday)", agent_enabled: "Replies parhna", style_notes: "Message ka andaz", signoff: "Sign-off", msg_start: "Message ki upar wali lines", msg_end: "Message ki neeche wali lines" };
       out.push(["✅ *Settings*", ...Object.entries(f).map(([k, v]) => k === "templates" ? (add ? `My messages mein add: "${add}"` : `My messages se hataya: "${mine[drop - 1]}"`) : `${names[k]}: ${v === true ? "ON" : v === false ? "OFF" : v}`)].join("\n"));
     }
   }
@@ -996,7 +998,8 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   const chats = (ch.data ?? []).filter((m: any) => { const x = !seen.has(m.client_id); seen.add(m.client_id); return x; }).slice(0, 5).map((m: any) => ({ when: fmt(m.created_at), client_id: m.client_id, name: byId.get(m.client_id)?.client_name ?? "?" }));
   const tasks = (tk.data ?? []).map((t: any) => ({ ...t, when: new Intl.DateTimeFormat("en-GB", { timeZone: ai.tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(t.due_at)) }));
   const counts = (await look(uid, ai, { tool: "messages", days: 7 }, clients).catch(() => "")).split("\nLIST:")[0];
-  let sound = o.sound, text = o.raw, details = "", heard = "", j: Record<string, any> = {};
+  const nums = o.scheduled ? [] : numbersBefore(talk);
+  let sound = o.sound, text = o.raw, details = nums.length ? `\nNUMBERS HE SENT RIGHT BEFORE THIS COMMAND ("in sab", "inko", "is number", "upar wale" mean ALL of these; one update for each): ${nums.map((n) => { const c = clients.find((x) => x.phone === n); return `${n} (${c ? `client id ${c.id}` : "not in CLIENTS: create"})`; }).join(", ")}\n` : "", heard = "", j: Record<string, any> = {};
   const followups = followupDays(clients, local(new Date(), ai.tz).date);
   let onlyWeb = true; // nothing but the web was looked at
   let pushed = false; // sent back once when it did not act
@@ -1009,12 +1012,13 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
       calendar: calendar(ai.tz), clients, slots, text, voice: !!sound, processing: !!jb.data?.length, calls, chats,
       history: o.scheduled ? [] : talk, drafts: waiting.map((m) => ({ ...m, when: m.status === "scheduled" && (m.send_at || m.for_followup_at) ? fmtAt(m.send_at || m.for_followup_at!) : "" })), memory: mm.data ?? [], tasks, templates: cleanTemplates(s.templates), initial: cleanInitial(s.initial_messages),
       settings: `${s.enabled ? "ON" : "OFF"}, mode ${s.mode}, max ${s.daily_cap} a day, ${s.start_hour}:00-${s.end_hour}:00, days ${s.work_days} (0 = Sunday), gap ${s.min_gap_min}-${s.max_gap_min} min, reads replies: ${s.agent_enabled}, WhatsApp ${s.conn_state}`,
-      pending: asked ? String(asked.reply) : "", details, canLook, scheduled: !!o.scheduled, counts, followups,
-    }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, quick: !sound && !asked && text.trim().split(/\s+/).length <= 8, deadline: Date.now() + (canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>;
+      pending: asked ? String(asked.reply) : "", details, canLook, scheduled: !!o.scheduled, counts, followups, frame: frameOf(s),
+    }), { key: ai.key, model: ai.model, temperature: 0.2, audio: sound, quick: !sound && !asked && !nums.length && text.trim().split(/\s+/).length <= 8, deadline: Date.now() + (canLook ? Math.max(20_000, left - 40_000) : Math.max(15_000, left)) }) as Record<string, any>;
     if (round === 0) heard = String(j.heard || "");
     // a rule or fee must not come from the model's memory
     if (j.intent === "question" && !web && canLook && needsWeb(heard || text)) { j.intent = "lookup"; j.lookup = [{ tool: "web", question: heard || text }]; }
-    const why = pushed || !canLook || o.scheduled ? "" : thinkAgain(j, heard || text, !!asked);
+    const why = pushed || !canLook || o.scheduled ? "" : thinkAgain(j, heard || text, !!asked)
+      || (nums.length && j.intent === "unclear" && /\b(in|inko|inhe|inhein|is|isko|un|unko|usko|sab|sabko|number|numbers|upar)\b/i.test(heard || text) ? "SYSTEM: he means the numbers under NUMBERS HE SENT RIGHT BEFORE THIS COMMAND. Do the order for each of them." : "");
     if (why) {
       pushed = true;
       if (sound && heard) { text = heard; sound = null; }
@@ -1042,10 +1046,20 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   if (j.intent === "lookup" && String(j.answer || "").trim()) j.intent = "question"; // out of time for more looks: what it knows is the answer
   // today's numbers are written by code, the model only says that he asked for them
   if (j.show === "today_counts" && j.intent === "question" && counts.startsWith("TODAY:\n")) j.answer = `*Aaj ke messages*\n${counts.slice(7).split("\nEXACT COUNTS")[0]}`;
+  j = notesToSelf(j, byId) as Record<string, any>;
+  // what is prepared for a client is read from the list, never from the old chat
+  if (!o.scheduled && !["update", "confirm", "cancel", "undo"].includes(j.intent) && (j.show === "waiting" || asksReady(heard || text))) {
+    const named = namedIn(heard || text, clients).map((c) => c.id), ids = [...new Set([...(Array.isArray(j.show_ids) ? j.show_ids : []).map(Number), ...named])].filter((id) => byId.has(id)).slice(0, 10);
+    if (ids.length) { j.intent = "question"; j.show = ""; j.answer = readyText(ids, waiting.map((m) => ({ client_id: m.client_id, body: m.body, when: m.status === "scheduled" && (m.send_at || m.for_followup_at) ? fmtAt(m.send_at || m.for_followup_at!) : "" })), byId); }
+  }
+  const middle = asked || o.scheduled ? "" : askMiddle(j, byId);
+  if (middle) j = { intent: "unclear", heard: j.heard, ask: middle, updates: [] };
   // the real notes, word for word: the model had written a summary of its own
   if (j.show === "notes" && !["update", "confirm", "cancel", "undo"].includes(j.intent)) {
     const who = (Array.isArray(j.show_ids) ? j.show_ids : [j.show_ids]).map((x: any) => byId.get(Number(x))).filter(Boolean).slice(0, 5) as Full[];
-    if (who.length) { j.intent = "question"; j.answer = (await Promise.all(who.map(async (c) => (await notesOf(uid, c)) || `*${c.client_name}* {#${c.id}}: CRM mein abhi koi notes nahi hain.`))).join("\n\n———\n\n"); }
+    // the same person saved twice is written once: his notes hold both entries
+    const once = who.filter((c, i) => !sameName(c, who.slice(0, i)).length);
+    if (once.length) { j.intent = "question"; j.answer = (await Promise.all(once.map(async (c) => { const n = await notesOf(uid, c, clients); return n.text && [n.text, n.twins].filter(Boolean).join("\n\n"); }).map(async (x, i) => { const c = once[i]; return (await x) || `*${c.client_name}* {#${c.id}}: CRM mein abhi koi notes nahi hain.`; }))).join("\n\n══════\n\n"); }
   }
   // which follow-ups / meetings a day has is written by code too
   const today = local(new Date(), ai.tz).date, near = o.scheduled ? null : quickDay(heard || text);
@@ -1054,20 +1068,27 @@ async function think(s: S, ai: Ai, o: { raw: string; sound: { mime: string; base
   return { j, asked, clients, byId, slots, waiting };
 }
 
-/** CRM notes of one client plus the last call, as they stand. */
-async function notesOf(uid: string, c: Full) {
-  const { data, error } = await db.from("call_logs").select("crm_notes").eq("owner_id", uid).eq("client_phone", c.phone).order("call_date", { ascending: false }).limit(1);
-  if (error) throw new Error(error.message);
-  return notesText(c, data?.[0]?.crm_notes);
+/** All notes of one client, every call included, also from a second entry with the same name. twins = what he must know about that. */
+async function notesOf(uid: string, c: Full, clients: Full[]) {
+  const all = [c, ...(sameName(c, clients) as Full[]).slice(0, 4)];
+  const list = await Promise.all(all.map(async (k) => {
+    const { data, error } = await db.from("call_logs").select("call_date,duration_sec,crm_notes").eq("owner_id", uid).eq("client_phone", k.phone).order("call_date", { ascending: false }).limit(50);
+    if (error) throw new Error(error.message);
+    return { c: k, calls: data ?? [] };
+  }));
+  const text = notesText(list, (await settingsFor(uid)).tz);
+  const more = list.slice(1).filter((x) => x.calls.length || String(x.c.discussion_notes || "").trim());
+  return { text, twins: text && more.length ? `⚠️ "${c.client_name}" CRM mein ${more.length + 1} dafa save hai ({#${c.id}}, ${more.map((x) => `{#${x.c.id}}`).join(", ")}). Upar sab ke notes ek sath hain. Agar yeh alag log hain to bata dein.` : "" };
 }
 /** "Ali ke notes Iqra ko bhej do": the real notes become the message. Returns what could not be done. */
 async function fillNotes(uid: string, ups: Array<Record<string, any>>, byId: Map<number, Full>) {
   const problems: string[] = [];
   for (const u of ups) {
     if (!Number(u.notes_of) || u.delete === true) continue;
-    const c = byId.get(Number(u.notes_of)), text = c ? await notesOf(uid, c) : "";
+    const c = byId.get(Number(u.notes_of)), got = c ? await notesOf(uid, c, [...byId.values()]) : null, text = got?.text ?? "";
     if (!text) { problems.push(c ? `⚠️ *${c.client_name}* {#${c.id}} ke CRM mein koi notes nahi hain, is liye kuch nahi bheja.` : "⚠️ Jis client ke notes bhejne hain woh CRM mein nahi mila."); u.message = null; }
     else u.message = { ...(u.message || {}), text, send: ["now", "at"].includes(u.message?.send) ? u.message.send : "now", repeat_days: null };
+    if (got?.twins) problems.push(got.twins.replace("Upar sab", "Is message mein sab"));
     delete u.notes_of;
   }
   return problems;
@@ -1231,7 +1252,7 @@ async function runTasks(deadline: number) {
 async function command(s: S, d: Record<string, any>, own: string) {
   const uid = s.user_id;
   const evoId = String(d.key?.id || "");
-  const raw = textOf(d.message).trim();
+  let raw = textOf(d.message).trim();
   const audio = d.message?.audioMessage || d.message?.ephemeralMessage?.message?.audioMessage;
   if (!evoId || !raw || raw.startsWith(MARK)) return;
   const ts = Number(d.messageTimestamp?.low ?? d.messageTimestamp) || 0;
@@ -1271,17 +1292,41 @@ async function command(s: S, d: Record<string, any>, own: string) {
       const { data: k } = await db.from("clients").select("client_name,followup_date,followup_time").eq("owner_id", uid).eq("phone", num).limit(1);
       return await finish("answered", k?.length ? `Yeh number *${k[0].client_name}* ka hai${k[0].followup_date ? `, follow-up ${k[0].followup_date} ${k[0].followup_time || ""}`.trimEnd() : ""}. Kya karna hai?` : `Number mil gaya (${num}), CRM mein nahi hai. Kis naam se save karun? Country aur follow-up bhi bata sakte hain.`);
     }
+    const many = audio ? [] : bareNumbers(raw);
+    if (many.length) {
+      const { data: k } = await db.from("clients").select("client_name,phone").eq("owner_id", uid).in("phone", many);
+      return await finish("answered", `${many.length} numbers mil gaye:\n${many.map((n) => `• +${n}${(k ?? []).find((c) => c.phone === n) ? ` (${(k ?? []).find((c) => c.phone === n)!.client_name})` : ", naya"}`).join("\n")}\n\nAb batayein kya karna hai, maslan "in sab ko Austria ka initial message kar do".`);
+    }
     if (!audio && await quick(raw)) return;
-    const first = audio ? null : readInitial(raw);
-    if (first) {
+    const saidBefore: string[] = [];
+    let list = audio ? [] : readInitials(raw);
+    if (!audio && !list.length) {
+      const { data: b4 } = await db.from("wa_commands").select("body,reply").eq("owner_id", uid).lt("id", ins.data.id).gte("created_at", new Date(Date.now() - 20 * MIN).toISOString()).order("id", { ascending: false }).limit(1);
+      const open = initialTitle(String(b4?.[0]?.body || "")), title = initialTitle(raw), pasted = title ? "" : pastedInitial(b4?.[0]?.reply, raw);
+      // the title came alone just before: this message is its text, word for word
+      if (open && /^✍️/.test(String(b4?.[0]?.reply || "")) && !title && raw.length >= 15 && !yesNo(raw)) list = [{ country: open, text: raw.slice(0, 4000), cut: raw.length > 4000 }];
+      else if (pasted) list = [{ country: pasted, text: raw.slice(0, 4000), cut: raw.length > 4000 }];
+      // right after a number the same words are an order for that number
+      else if (title && !bareNumber(String(b4?.[0]?.body || "")) && !bareNumbers(String(b4?.[0]?.body || "")).length)
+        return await finish("answered", `✍️ Theek hai, ab *${title}* ka poora initial message bhejein (WhatsApp mein / daba kar bhi chun sakte hain). Woh lafz ba lafz save hoga.`);
+    }
+    if (list.length) {
       const { data: cur, error } = await db.from("wa_settings").select("initial_messages").eq("user_id", uid).single();
       if (error) throw new Error(error.message);
-      const old = cleanInitial(cur.initial_messages), same = (m: { country: string }) => m.country.toLowerCase() === first.country.toLowerCase();
-      const list = [...old.filter((m: { country: string }) => !same(m)), { country: first.country, text: first.text }];
-      if (list.length > 40) return await finish("failed", "40 initial messages pehle se hain, aur jagah nahi.");
-      const r = await db.from("wa_settings").update({ initial_messages: list }).eq("user_id", uid);
+      const old = cleanInitial(cur.initial_messages), low = (x: { country: string }) => x.country.toLowerCase(), names = new Set(list.map(low));
+      const all = [...old.filter((m: { country: string }) => !names.has(low(m))), ...list.map((x: { country: string; text: string }) => ({ country: x.country, text: x.text }))];
+      if (all.length > 40) return await finish("failed", "40 initial messages pehle se hain, aur jagah nahi.");
+      const r = await db.from("wa_settings").update({ initial_messages: all }).eq("user_id", uid);
       if (r.error) throw new Error(r.error.message);
-      return await finish("answered", `✅ *${first.country}* ka initial message ${old.some(same) ? "badal diya" : "save ho gaya"}:\n\n${first.text}${first.cut ? "\n\n⚠️ Message bohat lamba tha, 2000 harf ke baad kaat diya." : ""}\n\nAb tak save hain: ${list.map((m: { country: string }) => m.country).join(", ")}`);
+      s.initial_messages = all;
+      const said = `${list.map((x: { country: string; text: string; cut: boolean }) => `✅ *${x.country}* ka initial message ${old.some((m: { country: string }) => low(m) === low(x)) ? "badal diya" : "save ho gaya"}:\n\n${x.text}${x.cut ? "\n\n⚠️ Message bohat lamba tha, 4000 harf ke baad kaat diya." : ""}`).join("\n\n———\n\n")}\n\nAb tak save hain: ${all.map((m: { country: string }) => m.country).join(", ")}`;
+      // an order was waiting for exactly this message: it goes on now, he need not say it again
+      const { data: w } = await db.from("wa_commands").select("id,body,reply").eq("owner_id", uid).eq("status", "asked").lt("id", ins.data.id).gte("created_at", new Date(Date.now() - 60 * MIN).toISOString()).order("id", { ascending: false }).limit(5);
+      const wait = (w ?? []).find((x) => /ka initial message save nahi hai/.test(String(x.reply)) && list.some((c: { country: string }) => String(x.reply).toLowerCase().includes(low(c))));
+      if (!wait || !ai.key) return await finish("answered", said);
+      await db.from("wa_commands").update({ status: "answered" }).eq("id", wait.id);
+      saidBefore.push(said);
+      raw = String(wait.body);
     }
     if (!ai.key) return await finish("failed", "Gemini key nahi hai. FollowFK ki Settings mein daalein.");
     let sound: { mime: string; base64: string } | null = null;
@@ -1295,7 +1340,7 @@ async function command(s: S, d: Record<string, any>, own: string) {
     if (sound && ai.groq && sound.base64.length < 400_000) {
       // a short voice note: its words are ready in a second or two; a simple question is then answered at once
       const bytes = Uint8Array.from(atob(sound.base64), (x) => x.charCodeAt(0));
-      const words = await Promise.race([transcribeGroq(new Blob([bytes], { type: sound.mime }), ai.groq, 8_000).catch(() => ""), thinking.then(() => "", () => "")]);
+      const words = await Promise.race([transcribeGroq(new Blob([bytes], { type: sound.mime }), ai.groq, 8_000, { lang: ai.tz === "Asia/Karachi" ? "ur" : "" }).catch(() => ""), thinking.then(() => "", () => "")]);
       if (words && await quick(String(words).replace(/\[[\d:]+\]/g, " ").replace(/\s+/g, " ").trim())) { thinking.catch(() => null); return; }
     }
     const { j, asked, clients, byId, slots, waiting } = await thinking;
@@ -1313,13 +1358,20 @@ async function command(s: S, d: Record<string, any>, own: string) {
     let ups = (Array.isArray(j.updates) ? j.updates : []).slice(0, 40) as Array<Record<string, any>>;
     let set = j.settings as Record<string, any> | null;
     let extra = cleanExtra(j, { tz: ai.tz });
-    const notes: string[] = String(j.cannot || "").trim() ? [`⚠️ Yeh hissa main nahi kar sakta: ${String(j.cannot).trim()}`] : [];
+    const notes: string[] = [...saidBefore, ...String(j.cannot || "").trim() ? [`⚠️ Yeh hissa main nahi kar sakta: ${String(j.cannot).trim()}`] : []];
     const { data: last } = await db.from("wa_commands").select("body").eq("owner_id", uid).eq("kind", "text").lt("id", ins.data.id).gte("created_at", new Date(Date.now() - 20 * MIN).toISOString()).order("id", { ascending: false }).limit(6);
+    if (ups.some((u) => u?.phone || u?.create)) {
+      const { data: mine, error } = await db.from("wa_commands").select("body").eq("owner_id", uid).gte("created_at", new Date(Date.now() - 7 * 86400_000).toISOString()).order("id", { ascending: false }).limit(300);
+      if (error) throw new Error(error.message);
+      const c = checkNew(ups, [heard.body, raw, ...(mine ?? []).map((x) => String(x.body))]);
+      ups = c.updates; notes.push(...c.problems);
+    }
+    ups = frameAll(ups, frameOf(s)) as Array<Record<string, any>>;
     ups = fillNumber(ups, clients, (last ?? []).map((x) => bareNumber(x.body)));
     const ready = prepareNew(ups, clients, s.initial_messages ?? [], ai.tz);
     ups = ready.updates as Array<Record<string, any>>;
     notes.push(...await fillNotes(uid, ups, byId));
-    if (ready.missing.length && j.intent !== "confirm") return await finish("asked", `${ready.missing.join(", ")} ka initial message save nahi hai, is liye abhi kuch nahi kiya.\nEk dafa aise bhejein:\n\n${ready.missing[0]} ka initial message: (yahan poora message)\n\nPhir apni baat dobara bata dein.${(s.initial_messages ?? []).length ? `\n\nSave hain: ${cleanInitial(s.initial_messages).map((m: { country: string }) => m.country).join(", ")}` : ""}`, heard);
+    if (ready.missing.length && j.intent !== "confirm") return await finish("asked", `${ready.missing.join(", ")} ka initial message save nahi hai, is liye abhi kuch nahi kiya.\nEk dafa aise bhejein:\n\n${ready.missing[0]} ka initial message: (yahan poora message)\n\nSave hote hi yeh kaam khud aage chal parega.${(s.initial_messages ?? []).length ? `\n\nSave hain: ${cleanInitial(s.initial_messages).map((m: { country: string }) => m.country).join(", ")}` : ""}`, heard);
     if (j.intent === "confirm") {
       // the stored order is carried out, not a new reading of it; it can be used once
       const { data: mine } = asked ? await db.from("wa_commands").update({ status: "answered", pending: null }).eq("id", asked.id).eq("status", "asked").select("id") : { data: null };
@@ -1428,14 +1480,14 @@ async function hook(token: string, body: Record<string, any>) {
     if (fromMe) {
       // the echo of a message this function is sending right now can arrive before its id is saved
       const { data: mine } = await db.from("wa_messages").select("id").eq("client_id", clientId).eq("direction", "out")
-        .in("status", ["sending", "sent"]).eq("body", text.slice(0, 4000)).gte("updated_at", new Date(Date.now() - 5 * MIN).toISOString()).limit(1);
+        .in("status", ["sending", "sent"]).eq("body", text.slice(0, NOTES_MAX)).gte("updated_at", new Date(Date.now() - 5 * MIN).toISOString()).limit(1);
       if (mine?.length) continue;
     }
     const ts = Number(d.messageTimestamp?.low ?? d.messageTimestamp) || 0;
     const when = new Date(ts ? Math.min(ts * 1000, Date.now()) : Date.now()).toISOString(); // a wrong phone clock never lands in the future
     await db.from("wa_messages").insert({
       owner_id: s.user_id, client_id: clientId, phone, jid, direction: fromMe ? "out" : "in", kind: "chat",
-      status: fromMe ? "sent" : "received", body: text.slice(0, 4000), evo_id: evoId, analyzed: fromMe,
+      status: fromMe ? "sent" : "received", body: text.slice(0, NOTES_MAX), evo_id: evoId, analyzed: fromMe,
       sent_at: when, created_at: when,
     });
     // a client's reply (or the consultant writing by hand) cancels anything queued for this client
@@ -1532,7 +1584,9 @@ async function tryOut(body: Record<string, any>) {
     const t0 = Date.now();
     const { j, clients, byId } = await think(s, ai, { raw: String(body.text || ""), sound: null, cmdId: null, deadline: t0 + 100_000, test: { history: Array.isArray(body.history) ? body.history : undefined, asked: body.asked === true } });
     const ups = (Array.isArray(j.updates) ? j.updates : []) as Array<Record<string, any>>;
-    const notes = await fillNotes(s.user_id, ups, byId);
+    const fixed = checkNew(frameAll(ups, frameOf(s)), [String(body.text || ""), ...(Array.isArray(body.history) ? body.history.map((h: any) => String(h.body)) : [])]);
+    ups.splice(0, ups.length, ...(fixed.updates as Array<Record<string, any>>));
+    const notes = [...fixed.problems, ...await fillNotes(s.user_id, ups, byId)];
     const extra = cleanExtra(j, { tz: ai.tz });
     return { ms: Date.now() - t0, intent: j.intent, answer: fullNumbers(String(j.answer || ""), clients), ask: j.ask, cannot: j.cannot, updates: ups, extra, notes, confirm: confirmText(ups, null, byId, ai.tz), twins: twinNote(ups, byId) };
   } catch (e) { return { error: (e as Error).message }; }

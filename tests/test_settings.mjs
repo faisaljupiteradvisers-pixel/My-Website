@@ -31,11 +31,11 @@ const driver = `(async () => { const out = [], ok = (n, c, x = "") => out.push((
     ok(tag + "nothing wider than the screen", document.documentElement.scrollWidth <= innerWidth + 1, document.documentElement.scrollWidth + ">" + innerWidth);
     await list(); $(".set-out").click(); ok(tag + "log out", await until(() => SAVED.some((s) => s[0] === "logout")));
   } catch (e) { out.push("FAIL stopped: " + e.message); }
-  await fetch("/result", { method: "POST", body: JSON.stringify(out) }); })();`;
+  await fetch("/result?role=" + role, { method: "POST", body: JSON.stringify(out) }); })();`;
 const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png" };
-let got = []; const waiters = [];
+let got = []; const waiters = {};
 const srv = http.createServer((req, res) => {
-  const u = new URL(req.url, "http://x"); if (req.method === "POST") { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { res.end(); got.push(JSON.parse(b)); waiters.shift()?.(); }); return; }
+  const u = new URL(req.url, "http://x"); if (req.method === "POST") { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => { res.end(); got.push(JSON.parse(b)); waiters[u.searchParams.get("role")]?.(); }); return; }
   let p = u.pathname === "/" ? "/index.html" : u.pathname; if (p === "/driver.js") { res.setHeader("Content-Type", "text/javascript"); return res.end(driver); }
   if (p === "/frame.html") { res.setHeader("Content-Type", "text/html"); return res.end(`<body style="margin:0;display:flex;gap:12px;background:#999">${u.searchParams.getAll("p").map((x) => `<iframe style="border:0;width:390px;height:1000px" src="${x.replace(/&/g, "&amp;")}"></iframe>`).join("")}`); }
   if (p === "/js/go.js" || p === "/sw.js") { res.setHeader("Content-Type", "text/javascript"); return res.end(""); }
@@ -52,7 +52,7 @@ let bad = 0;
   const all = [["old app", [ph("2.4.8")], "update"], ["2.5.0", [ph("2.5.0")], "update"], ["2.5.1 not allowed yet", [ph("2.5.1", false)], "allow"], ["2.6.0 allowed", [ph("2.6.0", true)], "ok"], ["old phone + ready phone", [ph("2.4.8"), ph("2.5.1", true)], "ok"], ["only a PC", [{ platform: "pc", app_version: "1.3.0" }], "none"]];
   for (const [n, d, want] of all) { const c = st(d) === want; console.log(c ? "PASS" : "FAIL", "save numbers:", n); if (!c) bad++; } }
 if (!chrome) { console.log("FAIL no browser found"); bad++; } else {
-  const run = (role) => new Promise((res) => { const pr = spawn(chrome, [...args(role), "--window-size=520,900", `${base}/?test=1&role=${role}#/settings`], { stdio: "ignore" }), t = setTimeout(() => { got.push([`FAIL ${role}: no answer from the browser`]); done(); }, 60000), done = () => { clearTimeout(t); pr.kill(); res(); }; waiters.push(done); });
+  const run = (role) => new Promise((res) => { const pr = spawn(chrome, [...args(role), "--window-size=520,900", `${base}/?test=1&role=${role}#/settings`], { stdio: "ignore" }), t = setTimeout(() => { got.push([`FAIL ${role}: no answer from the browser`]); done(); }, 60000), done = () => { clearTimeout(t); pr.kill(); res(); }; waiters[role] = done; });
   await Promise.all([run("admin"), run("user")]);
   for (const l of got.flat()) { console.log(l); if (l.startsWith("FAIL")) bad++; }
   if (shots) await new Promise((r) => { const pr = spawn(chrome, [...args("shot"), "--window-size=1610,1000", "--virtual-time-budget=6000", `--screenshot=${path.join(shots, "settings.png")}`, `${base}/frame.html?${["/?role=admin#/settings", "/?role=user#/settings", "/?role=admin#/settings/contacts", "/?role=admin#/settings/ai"].map((x) => "p=" + encodeURIComponent(x)).join("&")}`], { stdio: "ignore", timeout: 40000 }); pr.on("exit", r); });

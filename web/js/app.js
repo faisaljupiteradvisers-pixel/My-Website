@@ -875,7 +875,7 @@ const SETTINGS_PAGES = {
   profile: ["Account", "user", "Your profile", "Name, business, phone"],
   plan: ["Account", "check", "Plan & payment", "Your plan and how to pay"],
   password: ["Account", "shield", "Password", "Change your login password"],
-  ai: ["AI & calls", "key", "AI key", "Gemini key for call notes, Groq key for speed"],
+  ai: ["AI & calls", "key", "AI key", "Gemini key for call notes, Groq key for a second transcript"],
   workspace: ["AI & calls", "notes", "Name in notes & time zone", "Consultant, company, time zone"],
   followups: ["Follow-ups", "repeat", "Auto follow-up plan", "Daily, every few days, weekly"],
   webinars: ["Follow-ups", "chat", "Webinar messages", "One message for each webinar time"],
@@ -978,8 +978,8 @@ const SETTINGS_VIEW = {
         <label>Model<select name="gemini_model" id="geminiModel">
           ${GEMINI_MODELS.map(([id, label]) => `<option value="${id}" ${(s.gemini_model || GEMINI_MODELS[0][0]) === id ? "selected" : ""}>${esc(label)}</option>`).join("")}
         </select></label>
-        <label>Groq API key (free, for fast transcription — optional) ${s.groq_api_key ? `<span class="badge good">Key saved</span>` : `<span class="badge">Optional</span>`}<input name="groq_api_key" id="groqKey" type="password" value="${esc(s.groq_api_key || "")}" autocomplete="off" spellcheck="false" placeholder="Paste your Groq API key (gsk_...)" /></label>
-        <p class="tiny muted" style="margin:0">Makes recordings turn into text much faster. Get a free key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>. Leave empty to use Gemini only.</p>
+        <label>Groq API key (free, second transcript — recommended) ${s.groq_api_key ? `<span class="badge good">Key saved</span>` : `<span class="badge">Optional</span>`}<input name="groq_api_key" id="groqKey" type="password" value="${esc(s.groq_api_key || "")}" autocomplete="off" spellcheck="false" placeholder="Paste your Groq API key (gsk_...)" /></label>
+        <p class="tiny muted" style="margin:0">Groq also writes the call down, so the notes miss less. Get a free key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>. Leave empty to use Gemini only.</p>
         <div class="row">
           <button class="btn" type="button" data-action="toggle-key">Show</button>
           <button class="btn" type="button" data-action="test-gemini">Test key</button>
@@ -2236,7 +2236,7 @@ async function processAudio({ blob, seconds, mime, mode, when, ext }) {
     setStep(0, "done"); setStep(1, "run");
     let result = null, aiError = null;
     try {
-      result = recorder.formatResult(await recorder.analyzeCall(blob, aiOptions(mode, client, typed)));
+      result = recorder.formatResult(await recorder.analyzeCall(blob, { ...aiOptions(mode, client, typed), seconds }));
     } catch (e) { aiError = e; }
     setStep(1, aiError ? "fail" : "done"); setStep(2, "run");
     if (aiError && (aiError.code === "net" || aiError.code === "quota")) {
@@ -2297,9 +2297,9 @@ async function retryNotes(callId) {
   toast("Making notes… about a minute");
   const blob = await recorder.downloadRecording(m[1]);
   const client = state.clients.find((x) => x.phone === c.client_phone) || null;
-  const r = recorder.formatResult(await recorder.analyzeCall(blob, aiOptions(m[2] || "mic", client)));
+  const r = recorder.formatResult(await recorder.analyzeCall(blob, { ...aiOptions(m[2] || "mic", client), seconds: c.duration_sec || 0, recordedAt: c.call_date }));
   await db.updateCall(c.id, {
-    conversation: r.conversation.slice(0, 80000), crm_notes: r.crm_notes.slice(0, 20000), ai_assessment: r.ai_assessment.slice(0, 10000),
+    conversation: r.conversation.slice(0, 200000), crm_notes: r.crm_notes.slice(0, 20000), ai_assessment: r.ai_assessment.slice(0, 10000),
     visa_country: r.visa_country || c.visa_country, lead_quality: r.lead_quality || c.lead_quality,
   });
   if (client) {
