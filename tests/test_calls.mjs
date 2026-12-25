@@ -20,6 +20,7 @@ const m4 = Buffer.from(m.aacToM4a(adts(10))), stco = m4.readUInt32BE(m4.indexOf(
 const h = m.readHeard("TYPE: zoom\n[00:01] Me: Salam\n[00:03] **Client:** Walaikum\nji\nClient: haan"); ok("lines of the listener", h.type === "zoom" && h.text === "Me: Salam\nClient: Walaikum ji\nClient: haan", h);
 ok("a stuck model's repeats are dropped", m.readHeard("Me: a\n" + "Client: haan ji\n".repeat(50)).text.split("\n").length < 6);
 ok("missing facts are found", m.missingFacts(["Client: Age 32", "Consultant: fee 5 Lakh PKR", "Client: IELTS 7.0", "Client: owns apartment near Lahore canal", "Client: Name is Ali"], "Age: 32\nIELTS 7").join("|") === "Consultant: fee 5 Lakh PKR|Client: owns apartment near Lahore canal");
+ok("call me in a little while = the same day", /thori der baad.*45 minutes after the call/.test(m.buildPrompt({ mode: "pc", me: "A", tz: "Asia/Karachi", slots: [] })));
 ok("fields without content are not shown", !/not clear|Specified/i.test(m.formatResult({ crm_notes: "Client Profile:\nAge: (not clear)\nEducation: BS\nCity: Not specified" }).crm_notes) && m.formatResult({ crm_notes: "Age: 30 (not clear)" }).crm_notes.includes("Age: 30 (not clear)"));
 // the whole way with fake engines
 let calls, gem, grq; const words = (n, w = "baat") => Array.from({ length: n }, (_, i) => w + i).join(" ");
