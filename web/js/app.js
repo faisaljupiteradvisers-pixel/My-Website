@@ -439,6 +439,7 @@ function route() {
   state.setFromList = state.route === "settings" && !state.setPage && !!page0; // Back then really goes back
   state.setPage = page0;
   state.route = r;
+  document.body.dataset.route = r; // the phone layout depends on the page
   $("#pageTitle").textContent = r === "settings" && state.setPage && settingsPageOk(state.setPage) ? SETTINGS_PAGES[state.setPage][2] : TITLES[r];
   $all("[data-route]").forEach((a) => a.classList.toggle("active", a.dataset.route === r));
   render();
@@ -477,14 +478,14 @@ function statusBadge(s) {
 function followupRow(c, { showDate = false } = {}) {
   const late = c.status === "Pending" && new Date(c.followup_at).getTime() < Date.now();
   const chip = c.status === "Done" ? "done" : late ? "late" : "";
-  const label = showDate ? `${esc(prettyDate(c.followup_date, state.tz))}<br>${esc(c.followup_time)}` : esc(c.followup_time || "—");
+  const label = showDate ? `<span>${esc(prettyDate(c.followup_date, state.tz))}</span> <span>${esc(c.followup_time)}</span>` : esc(c.followup_time || "—");
   const note = firstLine(c.discussion_notes) || c.visa_country || "";
   const linked = isLinkedPhone(c.phone);
   return `
-    <div class="item" data-action="open-client" data-id="${c.id}">
+    <div class="item fu" data-action="open-client" data-id="${c.id}">
       <div class="time-chip ${chip}">${label}</div>
       <div class="main-col">
-        <div class="name">${esc(c.client_name || displayPhone(c.phone))}
+        <div class="name"><span class="nm">${esc(c.client_name || displayPhone(c.phone))}</span>
           ${c.webinar_slot ? `<span class="badge webinar">Webinar ${esc(c.webinar_slot)}</span>` : ""}
           ${c.is_office_visit ? `<span class="badge">Office visit</span>` : ""}</div>
         <div class="sub">${esc(note)}</div>
@@ -578,10 +579,10 @@ function viewFollowups() {
   const empty = { today: "Nothing due today.", missed: "No missed follow-ups. Well done!", upcoming: "Nothing scheduled after today.", done: "Nothing marked done today yet." }[tab];
   const noDate = state.clients.filter((c) => c.status === "Pending" && !c.followup_at).length;
   return `
-    <div class="seg fu-tabs">${tabBtn("today", "Today")}${tabBtn("missed", "Pending")}${tabBtn("upcoming", "Upcoming")}${tabBtn("done", "Done today")}</div>
+    <div class="seg fu-tabs">${tabBtn("today", "Today")}${tabBtn("missed", "Pending")}${tabBtn("upcoming", "Upcoming")}${tabBtn("done", `Done<span class="hide-sm">&nbsp;today</span>`)}</div>
     <p class="tiny muted fu-hint">Tip: press and hold a follow-up → <b>Select</b> to tick several and mark them done together.</p>
     <div class="card">${body || `<div class="empty">${empty}</div>`}</div>
-    ${noDate ? `<p class="tiny muted">${noDate} pending client(s) have no follow-up time yet — open them from <a href="#/clients">Clients</a> to schedule.</p>` : ""}`;
+    ${noDate ? `<p class="tiny muted">${noDate} pending client${noDate === 1 ? " has" : "s have"} no follow-up time yet. Open <a href="#/clients">Clients</a> to schedule.</p>` : ""}`;
 }
 
 function viewClients() {
@@ -590,7 +591,7 @@ function viewClients() {
   const list = filteredClients();
   const chip = (group, val, label) => `<button class="chip ${f[group] === val ? "active" : ""}" data-action="filter" data-group="${group}" data-val="${esc(val)}">${esc(label)}</button>`;
   return `
-    <div class="toolbar">
+    <div class="toolbar filters">
       <input type="search" id="clientSearch" placeholder="Search name, number, country, notes…" value="${esc(f.q)}" />
       <select id="countryFilter"><option value="all">All countries</option>${countries.map((c) => `<option ${f.country === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
       <select id="sortClients">
@@ -672,15 +673,15 @@ function clientTable(list) {
   const shown = list.slice(0, 400);
   const met = new Map(state.calls.filter(meetingOf).map((k) => [k.client_phone, k])); // clients with a Zoom meeting
   return `
-    <div class="table-wrap"><table>
+    <div class="table-wrap"><table class="clients">
       <thead><tr><th>Client</th><th class="hide-sm">Country</th><th>Lead</th><th>Next follow-up</th><th class="hide-sm">Status</th><th class="hide-sm">Notes</th></tr></thead>
       <tbody>${shown.map((c) => `
         <tr data-action="open-client" data-id="${c.id}">
           <td><div class="row" style="flex-wrap:nowrap">${avatar(c.client_name)}
             <div style="min-width:0"><strong class="clip">${esc(c.client_name || "Unnamed")}</strong>${met.has(c.phone) ? `${meetingBadge(met.get(c.phone))} ` : ""}<span class="tiny muted">${esc(displayPhone(c.phone))}</span></div></div></td>
           <td class="hide-sm">${esc(c.visa_country || "—")}</td>
-          <td>${qualityBadge(c.lead_quality) || "—"}</td>
-          <td>${c.followup_at && c.status === "Pending" ? esc(prettyDate(c.followup_date, state.tz) + ", " + c.followup_time) : "—"}</td>
+          <td class="c-lead ${c.lead_quality ? "" : "none"}">${qualityBadge(c.lead_quality) || "—"}</td>
+          <td class="c-next ${c.followup_at && c.status === "Pending" ? (new Date(c.followup_at).getTime() < Date.now() ? "late" : "") : "none"}">${c.followup_at && c.status === "Pending" ? esc(prettyDate(c.followup_date, state.tz) + ", " + c.followup_time) : "—"}</td>
           <td class="hide-sm">${statusBadge(c.status)}</td>
           <td class="hide-sm"><span class="clip tiny muted">${esc(firstLine(c.discussion_notes))}</span></td>
         </tr>`).join("")}</tbody>
@@ -701,7 +702,7 @@ function callRow(c) {
     <div class="item" data-action="open-call" data-id="${c.id}">
       ${avatar(name)}
       <div class="main-col">
-        <div class="name">${esc(name)} ${meetingBadge(c)} ${isLinkedPhone(c.client_phone) ? "" : `<span class="badge">Not linked</span>`}</div>
+        <div class="name"><span class="nm">${esc(name)}</span> ${meetingBadge(c)} ${isLinkedPhone(c.client_phone) ? "" : `<span class="badge">Not linked</span>`}</div>
         <div class="sub">${esc(prettyDateTime(c.call_date, state.tz))} · ${esc(duration(c.duration_sec))}${c.visa_country ? " · " + esc(c.visa_country) : ""}</div>
       </div>
     </div>`;
@@ -736,8 +737,8 @@ function jobRow(j) {
     <div class="item" ${j.call_log_id ? `data-action="open-call" data-id="${j.call_log_id}"` : ""}>
       ${avatar(who)}
       <div class="main-col">
-        <div class="name">${esc(who)} <span class="badge ${cls}">${esc(JOB_LABEL[j.status] || j.status)}</span></div>
-        <div class="sub">${esc(src)} · ${esc(prettyDateTime(j.recorded_at || j.created_at, state.tz))}${j.duration_sec ? " · " + esc(duration(j.duration_sec)) : ""}${j.status === "failed" ? ` · <span style="color:var(--red)">${esc(jobProblem(j))}</span>` : waiting}</div>
+        <div class="name"><span class="nm">${esc(who)}</span> <span class="badge ${cls}">${esc(JOB_LABEL[j.status] || j.status)}</span></div>
+        <div class="sub why">${esc(src)} · ${esc(prettyDateTime(j.recorded_at || j.created_at, state.tz))}${j.duration_sec ? " · " + esc(duration(j.duration_sec)) : ""}${j.status === "failed" ? ` · <span style="color:var(--red)">${esc(jobProblem(j))}</span>` : waiting}</div>
       </div>
       ${canRetry ? `<div class="actions"><button class="btn sm" data-action="retry-job" data-id="${j.id}">${ico("refresh", 14)}Retry</button></div>` : ""}
     </div>`;
@@ -899,7 +900,7 @@ function contactsPage() {
       <div class="card-h"><h3>Save numbers in my phone</h3><span class="spacer"></span><span class="badge ${cls}">${label}</span></div>
       <div class="card-b form">
         <p class="tiny muted" style="margin:0">When you tell the WhatsApp agent to save a client, the FollowFK app saves the number in this phone, so WhatsApp shows the name. Contacts you already have are never changed.</p>
-        ${st === "ok" ? `<p style="margin:0">${ico("check", 15)} Everything is ready. Nothing to do here.</p>` : `<ol class="tiny steps-list" style="margin:0">
+        ${st === "ok" ? `<p class="row" style="margin:0;flex-wrap:nowrap;gap:8px">${ico("check", 15)} Everything is ready. Nothing to do here.</p>` : `<ol class="tiny steps-list" style="margin:0">
           ${st === "allow" ? "" : `<li>Download and install app <strong>2.5.1</strong> over the old one. Your login and data stay.<br><a class="btn primary" style="margin-top:6px" href="downloads/FollowFK-2.5.1-test.apk" download>${ico("download", 15)}Download app 2.5.1</a></li>`}
           <li>Open the <strong>FollowFK</strong> app and tap the <strong>coloured strip at the very top</strong> (it shows the recorder's state and a ›).</li>
           <li>In the <strong>Setup</strong> list find <strong>Save clients as contacts</strong> and press <strong>Allow</strong>. If it is not in the list yet, close the app, open it again and wait a minute.</li>
@@ -1370,11 +1371,11 @@ function renderClientDrawer() {
           <div class="tiny muted">${d.id ? esc(displayPhone(c.phone)) : "Add a client and schedule a follow-up"} ${qualityBadge(c.lead_quality)}</div></div>
         <button class="btn icon ghost" data-action="close-drawer" title="Close (Esc)" aria-label="Close">${ico("x", 18)}</button>
       </div>
-      ${d.id && linked ? `<div class="row">
+      ${d.id && linked ? `<div class="row quick">
         <button class="btn wa sm" data-action="wa" data-id="${c.id}">WhatsApp</button>
         <a class="btn sm" href="${esc(telLink(c.phone))}">Call</a>
-        <button class="btn sm" data-action="copy-text" data-text="${esc(c.phone)}">Copy number</button>
-        <button class="btn sm" data-action="rec-open" data-id="${c.id}">${ico("mic", 14)}Record call</button>
+        <button class="btn sm" data-action="copy-text" data-text="${esc(c.phone)}">Copy<span class="hide-sm">&nbsp;number</span></button>
+        <button class="btn sm" data-action="rec-open" data-id="${c.id}">${ico("mic", 14)}Record<span class="hide-sm">&nbsp;call</span></button>
       </div>` : ""}
       ${d.id ? `<div class="tabs">
         <button class="tab ${d.tab === "overview" ? "active" : ""}" data-action="client-tab" data-tab="overview">Overview</button>

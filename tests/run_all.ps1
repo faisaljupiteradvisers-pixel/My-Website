@@ -8,7 +8,8 @@ $jobs = @(
   (Start-Job -Name "call notes" -ArgumentList $t { param($t) node "$t\test_calls.mjs"; "EXIT $LASTEXITCODE" }),
   (Start-Job -Name "agent"     -ArgumentList $t { param($t) node "$t\test_agent.mjs"; "EXIT $LASTEXITCODE" }),
   (Start-Job -Name "agent flow" -ArgumentList $t { param($t) node "$t\test_agent_flow.mjs"; "EXIT $LASTEXITCODE" }),
-  (Start-Job -Name "settings"  -ArgumentList $t { param($t) node "$t\test_settings.mjs"; "EXIT $LASTEXITCODE" })
+  (Start-Job -Name "settings"  -ArgumentList $t { param($t) node "$t\test_settings.mjs"; "EXIT $LASTEXITCODE" }),
+  (Start-Job -Name "phone screens" -ArgumentList $t { param($t) $env:PYTHONIOENCODING = "utf-8"; python -B "$t\test_mobile.py"; "EXIT $LASTEXITCODE" })
 )
 $jobs | Wait-Job -Timeout 180 | Out-Null
 $bad = 0

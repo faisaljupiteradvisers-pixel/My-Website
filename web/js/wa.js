@@ -109,7 +109,7 @@ function html() {
         <div class="switch-row">
           <span class="grow"><strong>Mode: ${s.mode === "auto" ? "Automatic" : s.mode === "draft" ? "Draft (you approve)" : "Only when I ask"}</strong>
             <span class="tiny muted">${s.mode === "auto" ? "Messages are written and sent at random times without asking." : s.mode === "draft" ? "Messages are written for you; nothing is sent until you press Approve." : "The agent writes nothing by itself. Tell it in WhatsApp what to send and when; it shows you the message and waits for your haan."}</span></span>
-          <div class="seg" style="width:320px;max-width:100%">
+          <div class="seg three" style="width:320px;max-width:100%">
             <button type="button" class="seg-btn ${s.mode === "manual" ? "active" : ""}" data-wa="mode" data-mode="manual">When I ask</button>
             <button type="button" class="seg-btn ${s.mode === "draft" ? "active" : ""}" data-wa="mode" data-mode="draft">Draft</button>
             <button type="button" class="seg-btn ${s.mode === "auto" ? "active" : ""}" data-wa="mode" data-mode="auto">Automatic</button>

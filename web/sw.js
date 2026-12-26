@@ -1,7 +1,7 @@
 // FollowFK service worker: makes the site installable and shows push notifications.
 // It never caches Supabase/API data: the app always shows live data.
-const CACHE = "followfk-shell-v62";
-const SHELL = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/data.js", "./js/wa.js", "./js/match.js", "./js/util.js", "./js/icons.js", "./js/recorder.js", "./js/ai-core.js", "./js/config.js", "./vendor/supabase.js", "./fonts/inter-latin-wght.woff2", "./icon.svg", "./manifest.json"];
+const CACHE = "followfk-shell-v63";
+const SHELL = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/data.js", "./js/wa.js", "./js/match.js", "./js/billing.js", "./js/go.js", "./js/util.js", "./js/icons.js", "./js/recorder.js", "./js/ai-core.js", "./js/config.js", "./vendor/supabase.js", "./fonts/inter-latin-wght.woff2", "./icon.svg", "./manifest.json"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
@@ -25,7 +25,7 @@ self.addEventListener("fetch", (e) => {
         if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}); }
         return res;
       })
-      .catch(() => caches.match(req).then((r) => r || caches.match("./index.html")))
+      .catch(() => caches.match(req).then((r) => r || (req.mode === "navigate" ? caches.match("./index.html") : Response.error())))
   );
 });
 
