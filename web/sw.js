@@ -1,10 +1,10 @@
 // FollowFK service worker: makes the site installable and shows push notifications.
 // It never caches Supabase/API data: the app always shows live data.
-const CACHE = "followfk-shell-v63";
+const CACHE = "followfk-shell-v64";
 const SHELL = ["./", "./index.html", "./css/app.css", "./js/app.js", "./js/data.js", "./js/wa.js", "./js/match.js", "./js/billing.js", "./js/go.js", "./js/util.js", "./js/icons.js", "./js/recorder.js", "./js/ai-core.js", "./js/config.js", "./vendor/supabase.js", "./fonts/inter-latin-wght.woff2", "./icon.svg", "./manifest.json"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).catch(() => {}));
   self.skipWaiting();
 });
 self.addEventListener("activate", (e) => {
@@ -20,7 +20,7 @@ self.addEventListener("fetch", (e) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes("/downloads/")) return; // big app files: straight from the network, never cached
   e.respondWith(
-    fetch(req)
+    fetch(req, { cache: "no-cache" }) // always ask the server: an old design file with a new app file breaks the page
       .then((res) => {
         if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}); }
         return res;

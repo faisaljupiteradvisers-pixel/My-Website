@@ -36,6 +36,23 @@ CHECK = r"""(zoom) => {
 }"""
 PAGES = ["dashboard", "followups", "clients", "calls", "apps", "settings", "whatsapp", "admin"]
 bad = 0
+OVER=r"""()=>{const out=[],t=[];const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+const top=(e)=>{for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p).position;if(s==="fixed"||s==="sticky"||s==="absolute")return p}return null};
+while(w.nextNode()){const n=w.currentNode;if(!n.data.trim())continue;const e=n.parentElement;if(!e.checkVisibility({visibilityProperty:true}))continue;const r=document.createRange();r.selectNodeContents(n);
+ let clip={l:-1e5,r:1e5,t:-1e5,b:1e5};for(let p=e;p&&p!==document.body;p=p.parentElement){const s=getComputedStyle(p);if(s.overflowX!=="visible"){const b=p.getBoundingClientRect();clip={l:Math.max(clip.l,b.left),r:Math.min(clip.r,b.right),t:Math.max(clip.t,b.top),b:Math.min(clip.b,b.bottom)}}}
+ for(const q of r.getClientRects()){const b={l:Math.max(q.left,clip.l),r:Math.min(q.right,clip.r),t:Math.max(q.top,clip.t),b:Math.min(q.bottom,clip.b)};if(b.r-b.l>2&&b.b-b.t>4)t.push([n,b,top(e)])}}
+for(let i=0;i<t.length;i++)for(let j=i+1;j<t.length;j++){const[a,x,p]=t[i],[b,y,q]=t[j];if(a===b||p!==q)continue;const ox=Math.min(x.r,y.r)-Math.max(x.l,y.l),oy=Math.min(x.b,y.b)-Math.max(x.t,y.t);if(ox>2&&oy>5)out.push(`"${a.data.trim().slice(0,30)}" x "${b.data.trim().slice(0,30)}" ${Math.round(ox)}x${Math.round(oy)}`)}
+return [...new Set(out)].slice(0,8)}"""
+def pc(label, page):  # on a computer: no text on other text, nothing sideways
+    global bad
+    if SHOTS: page.screenshot(path=str(SHOTS / f"{label}.png"))
+    probs = page.evaluate(OVER); w = page.evaluate("[document.documentElement.scrollWidth, innerWidth]")
+    if w[0] > w[1]: probs.append(f"page is {w[0]} px wide in a {w[1]} px window")
+    cut = page.evaluate("[...document.querySelectorAll('.table-wrap:has(> .clients)')].map(e => e.scrollWidth - e.clientWidth).find(x => x > 1) || 0")
+    if cut: probs.append(f"the client table is cut by {cut} px")
+    print("PASS" if not probs else "FAIL", label)
+    for x in probs: print("     text on text:", x)
+    bad += bool(probs)
 def report(label, page, zoom=1):
     global bad
     if SHOTS: page.screenshot(path=str(SHOTS / f"{label}.png"))
@@ -45,8 +62,8 @@ def report(label, page, zoom=1):
     bad += bool(probs)
 def big(css, k):  # the phone's own setting "larger letters"
     return re.sub(r"(font(?:-size)?:[^;{}]*?)(\d+(?:\.\d+)?)px", lambda m: f"{m[1]}{float(m[2]) * k:.2f}px", css)
-def app(b, w, h, role="admin", dark=False, zoom=1):
-    c = b.new_context(viewport={"width": w, "height": h}, device_scale_factor=2, is_mobile=True, has_touch=True, service_workers="block", reduced_motion="reduce")
+def app(b, w, h, role="admin", dark=False, zoom=1, phone=True):
+    c = b.new_context(viewport={"width": w, "height": h}, device_scale_factor=2 if phone else 1, is_mobile=phone, has_touch=phone, service_workers="block", reduced_motion="reduce")
     c.route("**/*", lambda r: r.fulfill(content_type="text/javascript", body=f"window.__ROLE={role!r};" + FAKE) if "vendor/supabase.js" in r.request.url else r.continue_() if r.request.url.startswith(URL) else r.abort())
     if zoom != 1: c.route("**/app.css", lambda r: r.fulfill(content_type="text/css", body=big((WEB / "css/app.css").read_text(encoding="utf-8"), zoom)))
     c.add_init_script("delete MediaDevices.prototype.getDisplayMedia")  # as on a real phone
@@ -54,10 +71,11 @@ def app(b, w, h, role="admin", dark=False, zoom=1):
     p = c.new_page(); p.on("pageerror", lambda e: (print("FAIL script error", e), globals().__setitem__("bad", bad + 1)))
     p.goto(URL); p.wait_for_timeout(700); return p
 def go(p, h): p.evaluate("(h)=>{location.hash='#/'+h}", h); p.wait_for_timeout(350); p.evaluate("scrollTo(0,0)")
+PCS = {"pc1366": (1366, 650), "pc1000": (1000, 620)}
 RUNS = {"360": (360, 740, 1), "320": (320, 640, 1), "412": (412, 860, 1), "360big": (360, 740, 1.2)}
 ONE = next((x[4:] for x in sys.argv if x.startswith("run=")), "")
 if not ONE:  # each size in its own process, at the same time
-    ps = [subprocess.Popen([sys.executable, "-B", __file__, *sys.argv[1:], f"run={k}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for k in [*RUNS, "rest"]]
+    ps = [subprocess.Popen([sys.executable, "-B", __file__, *sys.argv[1:], f"run={k}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for k in [*RUNS, *PCS, "rest"]]
     outs = [p.communicate(timeout=170)[0].decode("utf-8", "replace") for p in ps]
     for o in outs: print("\n".join(l for l in o.splitlines() if l != "ALL PASSED"))
     bad = sum(p.returncode != 0 for p in ps); print(f"FAILED {bad}" if bad else "ALL PASSED"); sys.exit(1 if bad else 0)
@@ -86,7 +104,27 @@ with sync_playwright() as pw:
         for i in (1, 2): p.locator("#callView .cv-tabs button").nth(i).click(); p.wait_for_timeout(200); report(f"{tag}-call-tab{i}", p)
         shut(p); p.locator('.topbar [data-action="new-client"]').click(); p.wait_for_timeout(350); report(f"{tag}-newclient", p); shut(p)
         p.locator("#recBtn").click(); p.wait_for_timeout(300); report(f"{tag}-record", p)
+    elif ONE in PCS:
+        w, h = PCS[ONE]; p = app(b, w, h, phone=False)
+        for x in PAGES + ["followups/missed", "followups/upcoming"]: go(p, x); pc(f"{ONE}-{x.replace('/', '-')}", p)
+        go(p, "settings")
+        for k in p.evaluate("""[...new Set([...document.querySelectorAll('a[href^="#/settings/"]')].map(a=>a.getAttribute('href').slice(2)))]"""): go(p, k); pc(f"{ONE}-{k.replace('/', '-')}", p)
+        go(p, "whatsapp"); p.locator('[data-wa="setup"]').click(); p.wait_for_timeout(200); pc(f"{ONE}-wa-setup", p)
+        go(p, "clients"); p.locator('[data-action="open-client"]').nth(1).click(); p.wait_for_timeout(350); pc(f"{ONE}-client", p); shut(p)
+        go(p, "calls"); p.locator('#callList [data-action="open-call"]').nth(1).click(); p.wait_for_timeout(350); pc(f"{ONE}-call", p); shut(p)
     else:
+        # after an update: the browser still holds yesterday's files for ten minutes, the page must take today's
+        class Old(http.server.SimpleHTTPRequestHandler):
+            text = "one"
+            def log_message(self, *a): pass
+            def do_GET(self):
+                f = self.path.split("?")[0]
+                body, kind = ((WEB / "sw.js").read_bytes(), "text/javascript") if f == "/sw.js" else (b"<script>navigator.serviceWorker.register('sw.js')</script>", "text/html") if f == "/" else (Old.text.encode(), "text/css")
+                self.send_response(200); self.send_header("Content-Type", kind); self.send_header("Cache-Control", "max-age=600"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        o = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Old); threading.Thread(target=o.serve_forever, daemon=True).start()
+        p = b.new_context().new_page(); p.goto(f"http://127.0.0.1:{o.server_port}/"); p.wait_for_function("navigator.serviceWorker.controller", timeout=10000)
+        get = "fetch('css/app.css').then(r => r.text())"; first = p.evaluate(get); Old.text = "two"; ok = (first, p.evaluate(get)) == ("one", "two")
+        print("PASS" if ok else "FAIL", "a new version of a file is used at once"); bad += not ok
         for role, dark, pages in (("user", False, PAGES[:6]), ("admin", True, PAGES[:4])):
             p = app(b, 360, 740, role, dark)
             for x in pages: go(p, x); report(f"360-{role}{'-dark' if dark else ''}-{x}", p)

@@ -478,7 +478,7 @@ function statusBadge(s) {
 function followupRow(c, { showDate = false } = {}) {
   const late = c.status === "Pending" && new Date(c.followup_at).getTime() < Date.now();
   const chip = c.status === "Done" ? "done" : late ? "late" : "";
-  const label = showDate ? `<span>${esc(prettyDate(c.followup_date, state.tz))}</span> <span>${esc(c.followup_time)}</span>` : esc(c.followup_time || "—");
+  const label = showDate ? `<span>${esc(prettyDate(c.followup_date, state.tz))}</span><br> <span>${esc(c.followup_time)}</span>` : esc(c.followup_time || "—");
   const note = firstLine(c.discussion_notes) || c.visa_country || "";
   const linked = isLinkedPhone(c.phone);
   return `
@@ -579,7 +579,7 @@ function viewFollowups() {
   const empty = { today: "Nothing due today.", missed: "No missed follow-ups. Well done!", upcoming: "Nothing scheduled after today.", done: "Nothing marked done today yet." }[tab];
   const noDate = state.clients.filter((c) => c.status === "Pending" && !c.followup_at).length;
   return `
-    <div class="seg fu-tabs">${tabBtn("today", "Today")}${tabBtn("missed", "Pending")}${tabBtn("upcoming", "Upcoming")}${tabBtn("done", `Done<span class="hide-sm">&nbsp;today</span>`)}</div>
+    <div class="seg fu-tabs">${tabBtn("today", "Today")}${tabBtn("missed", "Pending")}${tabBtn("upcoming", "Upcoming")}${tabBtn("done", `<span>Done<span class="hide-sm"> today</span></span>`)}</div>
     <p class="tiny muted fu-hint">Tip: press and hold a follow-up → <b>Select</b> to tick several and mark them done together.</p>
     <div class="card">${body || `<div class="empty">${empty}</div>`}</div>
     ${noDate ? `<p class="tiny muted">${noDate} pending client${noDate === 1 ? " has" : "s have"} no follow-up time yet. Open <a href="#/clients">Clients</a> to schedule.</p>` : ""}`;
